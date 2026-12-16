@@ -1,0 +1,49 @@
+{
+  "$comment": "Purpose: a local-k8s-platform environment for review-backend. Copy into the platform workspace, check cluster/storage against the real cluster, then plan and apply with the platform CLI. scripts/render_deploy.py reads the same file.",
+  "schema_version": 1,
+  "environment_id": "review-dev",
+  "cluster": {
+    "type": "minikube",
+    "mode": "reuse",
+    "context": "minikube",
+    "kubeconfig": "~/.kube/config"
+  },
+  "application": {
+    "database": "review_backend",
+    "username": "review"
+  },
+  "postgres": {
+    "enabled": true,
+    "storage": "1Gi"
+  },
+  "kafka": {
+    "enabled": true,
+    "namespace": "kafka",
+    "topics": [
+      "review.jobs.v1",
+      "review.jobs.dlq.v1"
+    ],
+    "consumer_group": "review-worker-v1",
+    "storage": "1Gi"
+  },
+  "monitoring": {
+    "enabled": true,
+    "namespace": "monitoring",
+    "release": "monitoring"
+  },
+  "storage": {
+    "mode": "csi",
+    "class": "review-dev-local-retain",
+    "nodes": [
+      "minikube-m02",
+      "minikube-m03"
+    ]
+  },
+  "gpu": {
+    "enabled": false
+  },
+  "budget": {
+    "max_memory_requests_mib": 2048,
+    "min_disk_free_mib": 512
+  }
+}
