@@ -112,7 +112,7 @@ Open **this directory** as its own IDEA project and configure the Python plugin 
 
 ## Operations
 
-[Recovery and configuration](docs/OPERATIONS.md) covers TLS/authentication, leases, cancellation, delayed retries, DLQ and release/database migration. [deploy/backend.yaml](deploy/backend.yaml) is an application-only Kubernetes starting point, requiring your own namespace, secrets, TLS sidecar and immutable image digest. Local Compose uses single-node PostgreSQL and Kafka with replication factor 1 and loopback plaintext; successful local tests do not validate production HA. The original Minikube/Argo CD environment is untouched.
+[Recovery and configuration](docs/OPERATIONS.md) covers TLS/authentication, leases, cancellation, delayed retries, DLQ and release/database migration. [deploy/backend.yaml](deploy/backend.yaml) deploys onto a [local-k8s-platform](docs/PLATFORM.md) environment, using its namespace, PostgreSQL/Kafka Secrets and NetworkPolicies; render it with `scripts/render_deploy.py`. Local Compose uses single-node PostgreSQL and Kafka with replication factor 1 and loopback plaintext; successful local tests do not validate production HA. The original Minikube/Argo CD environment is untouched.
 
 [Provenance](docs/provenance.md) records the read-only source commit. This repository owns review business rules and `review.jobs.v1`; inference-service owns the generic Thrift protocol and independently versioned contract package.
 

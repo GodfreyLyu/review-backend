@@ -1,106 +1,349 @@
-# Standalone application template only. Provision PostgreSQL/Kafka independently.
-# Substitute namespace, immutable image digest, credentials and TLS paths before use.
+# review-backend on a local-k8s-platform environment.
+# Do not apply this file directly: render it with
+#   python scripts/render_deploy.py --platform-config <environment.json> --image <ref>
+# which fills every dollar-brace placeholder from the platform environment and refuses unknown or missing values.
+# Kubernetes $(NAME) references below are resolved by the kubelet, not by the renderer.
+#
+# The platform (local-k8s-platform stages 00-bootstrap, 30-postgres, 31-kafka) provides:
+#   - namespace ${APP_NAMESPACE}: Pod Security "restricted", default-deny ingress+egress, DNS egress
+#   - service account ${SERVICE_ACCOUNT} (no API token)
+#   - egress to PostgreSQL for pods labeled local-k8s-platform/access-postgres=true
+#   - egress to Kafka for pods labeled local-k8s-platform/access-kafka=true
+#   - Secrets ${POSTGRES_CLIENT_SECRET} (username, password, ca.crt),
+#     ${KAFKA_PRODUCER_SECRET} and ${KAFKA_CONSUMER_SECRET} (user.crt, user.key, ca.crt)
+# This file adds the application, its own Secret reference (review-backend-signing), and the
+# NetworkPolicies the platform does not know about (API ingress, worker -> inference).
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: review-backend
-  namespace: review-backend
+  namespace: ${APP_NAMESPACE}
+  labels: {app.kubernetes.io/part-of: review-backend}
 data:
   ENVIRONMENT: production
+  DEPLOYMENT_ENVIRONMENT: minikube
+  RELEASE_SHA: "${RELEASE_SHA}"
   COOKIE_SECURE: "true"
-  ALLOWED_ORIGIN: https://review.example.invalid
+  ALLOWED_ORIGIN: ${ALLOWED_ORIGIN}
   API_HOST: 0.0.0.0
-  KAFKA_BOOTSTRAP_SERVERS: kafka.example.invalid:9093
-  KAFKA_SECURITY_PROTOCOL: SASL_SSL
-  KAFKA_SSL_CA_LOCATION: /run/tls/kafka-ca.pem
-  THRIFT_HOST: 127.0.0.1
-  THRIFT_PORT: "9091"
+  API_PORT: "8080"
+  ENABLE_API_DOCS: "false"
+  KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP}
+  KAFKA_SECURITY_PROTOCOL: SSL
+  KAFKA_SSL_CA_LOCATION: /run/kafka/ca.crt
+  KAFKA_SSL_CERTIFICATE_LOCATION: /run/kafka/user.crt
+  KAFKA_SSL_KEY_LOCATION: /run/kafka/user.key
+  KAFKA_TOPIC: ${KAFKA_TOPIC}
+  KAFKA_DLQ_TOPIC: ${KAFKA_DLQ_TOPIC}
+  KAFKA_GROUP_ID: ${KAFKA_GROUP_ID}
+  THRIFT_HOST: ${INFERENCE_HOST}
+  THRIFT_PORT: "${INFERENCE_PORT}"
+  # libpq reads PGPASSWORD (from the platform Secret) and this CA; the password never enters a URL.
+  PGSSLROOTCERT: /run/postgres/ca.crt
+---
+# Schema migration. Run (and wait for) this Job before rolling out new Deployments; it takes a
+# PostgreSQL advisory lock, so a repeated run is harmless. Delete the finished Job before re-applying.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: review-migrate
+  namespace: ${APP_NAMESPACE}
+  labels: {app.kubernetes.io/part-of: review-backend, app: review-migrate}
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: review-backend
+        app: review-migrate
+        local-k8s-platform/access-postgres: "true"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: ${SERVICE_ACCOUNT}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: migrate
+          image: ${IMAGE}
+          imagePullPolicy: ${IMAGE_PULL_POLICY}
+          command: [review-migrate]
+          envFrom:
+            - configMapRef: {name: review-backend}
+            - secretRef: {name: review-backend-signing}
+          env:
+            - name: DATABASE_USER
+              valueFrom: {secretKeyRef: {name: ${POSTGRES_CLIENT_SECRET}, key: username}}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: ${POSTGRES_CLIENT_SECRET}, key: password}}
+            - name: DATABASE_URL
+              value: postgresql://$(DATABASE_USER)@${POSTGRES_HOST}:5432/${DATABASE}?sslmode=verify-full
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          volumeMounts:
+            - {name: postgres-ca, mountPath: /run/postgres, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: postgres-ca
+          secret:
+            secretName: ${POSTGRES_CLIENT_SECRET}
+            defaultMode: 0440
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: tmp
+          emptyDir: {sizeLimit: 16Mi}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: review-api
-  namespace: review-backend
+  namespace: ${APP_NAMESPACE}
+  labels: {app.kubernetes.io/part-of: review-backend, app: review-api}
 spec:
-  replicas: 2
+  replicas: 1
   selector:
     matchLabels: {app: review-api}
   template:
     metadata:
-      labels: {app: review-api}
+      labels:
+        app.kubernetes.io/part-of: review-backend
+        app: review-api
+        local-k8s-platform/access-postgres: "true"
     spec:
+      serviceAccountName: ${SERVICE_ACCOUNT}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 45
-      securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
       containers:
         - name: api
-          image: ghcr.io/godfreylyu/review-backend:replace-with-digest
+          image: ${IMAGE}
+          imagePullPolicy: ${IMAGE_PULL_POLICY}
           command: [review-api]
           envFrom:
             - configMapRef: {name: review-backend}
-            - secretRef: {name: review-backend-secrets}
-          ports: [{containerPort: 8080}]
+            - secretRef: {name: review-backend-signing}
+          env:
+            - name: DATABASE_USER
+              valueFrom: {secretKeyRef: {name: ${POSTGRES_CLIENT_SECRET}, key: username}}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: ${POSTGRES_CLIENT_SECRET}, key: password}}
+            - name: DATABASE_URL
+              value: postgresql://$(DATABASE_USER)@${POSTGRES_HOST}:5432/${DATABASE}?sslmode=verify-full
+          ports: [{name: http, containerPort: 8080}]
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
           resources:
             requests: {cpu: 100m, memory: 128Mi}
             limits: {cpu: "1", memory: 512Mi}
-          readinessProbe: {httpGet: {path: /health/ready, port: 8080}, periodSeconds: 5}
-          livenessProbe: {httpGet: {path: /health/live, port: 8080}, periodSeconds: 10}
-          volumeMounts: [{name: tls, mountPath: /run/tls, readOnly: true}]
-      volumes: [{name: tls, secret: {secretName: review-backend-tls}}]
+          readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 10}
+          volumeMounts:
+            - {name: postgres-ca, mountPath: /run/postgres, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: postgres-ca
+          secret:
+            secretName: ${POSTGRES_CLIENT_SECRET}
+            defaultMode: 0440
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: tmp
+          emptyDir: {sizeLimit: 16Mi}
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: review-api, namespace: review-backend}
+metadata:
+  name: review-api
+  namespace: ${APP_NAMESPACE}
+  labels: {app.kubernetes.io/part-of: review-backend, app: review-api}
 spec:
   selector: {app: review-api}
-  ports: [{port: 8080, targetPort: 8080}]
+  ports: [{name: http, port: 8080, targetPort: http}]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: {name: outbox-relay, namespace: review-backend}
+metadata:
+  name: outbox-relay
+  namespace: ${APP_NAMESPACE}
+  labels: {app.kubernetes.io/part-of: review-backend, app: outbox-relay}
 spec:
   replicas: 1
   selector: {matchLabels: {app: outbox-relay}}
   template:
-    metadata: {labels: {app: outbox-relay}}
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: review-backend
+        app: outbox-relay
+        local-k8s-platform/access-postgres: "true"
+        local-k8s-platform/access-kafka: "true"
     spec:
+      serviceAccountName: ${SERVICE_ACCOUNT}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 45
-      securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
       containers:
         - name: relay
-          image: ghcr.io/godfreylyu/review-backend:replace-with-digest
+          image: ${IMAGE}
+          imagePullPolicy: ${IMAGE_PULL_POLICY}
           command: [outbox-relay]
-          envFrom: [{configMapRef: {name: review-backend}}, {secretRef: {name: review-backend-secrets}}]
+          envFrom:
+            - configMapRef: {name: review-backend}
+            - secretRef: {name: review-backend-signing}
+          env:
+            - name: DATABASE_USER
+              valueFrom: {secretKeyRef: {name: ${POSTGRES_CLIENT_SECRET}, key: username}}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: ${POSTGRES_CLIENT_SECRET}, key: password}}
+            - name: DATABASE_URL
+              value: postgresql://$(DATABASE_USER)@${POSTGRES_HOST}:5432/${DATABASE}?sslmode=verify-full
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
           resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
           livenessProbe:
             exec: {command: [python, -m, app.probes, /tmp/outbox-relay.heartbeat]}
             initialDelaySeconds: 15
             periodSeconds: 10
-          volumeMounts: [{name: tls, mountPath: /run/tls, readOnly: true}]
-      volumes: [{name: tls, secret: {secretName: review-backend-tls}}]
+          volumeMounts:
+            - {name: postgres-ca, mountPath: /run/postgres, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            - {name: kafka, mountPath: /run/kafka, readOnly: true}
+      volumes:
+        - name: postgres-ca
+          secret:
+            secretName: ${POSTGRES_CLIENT_SECRET}
+            defaultMode: 0440
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: tmp
+          emptyDir: {sizeLimit: 16Mi}
+        # Producer identity: Write+Describe on the platform's topics only.
+        - name: kafka
+          secret: {secretName: ${KAFKA_PRODUCER_SECRET}, defaultMode: 0440}
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: {name: review-worker, namespace: review-backend}
+metadata:
+  name: review-worker
+  namespace: ${APP_NAMESPACE}
+  labels: {app.kubernetes.io/part-of: review-backend, app: review-worker}
 spec:
   replicas: 1
   selector: {matchLabels: {app: review-worker}}
   template:
-    metadata: {labels: {app: review-worker}}
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: review-backend
+        app: review-worker
+        local-k8s-platform/access-postgres: "true"
+        local-k8s-platform/access-kafka: "true"
     spec:
+      serviceAccountName: ${SERVICE_ACCOUNT}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 90
-      securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
       containers:
         - name: worker
-          image: ghcr.io/godfreylyu/review-backend:replace-with-digest
+          image: ${IMAGE}
+          imagePullPolicy: ${IMAGE_PULL_POLICY}
           command: [review-worker]
-          envFrom: [{configMapRef: {name: review-backend}}, {secretRef: {name: review-backend-secrets}}]
+          envFrom:
+            - configMapRef: {name: review-backend}
+            - secretRef: {name: review-backend-signing}
+          env:
+            - name: DATABASE_USER
+              valueFrom: {secretKeyRef: {name: ${POSTGRES_CLIENT_SECRET}, key: username}}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: ${POSTGRES_CLIENT_SECRET}, key: password}}
+            - name: DATABASE_URL
+              value: postgresql://$(DATABASE_USER)@${POSTGRES_HOST}:5432/${DATABASE}?sslmode=verify-full
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
           resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
           livenessProbe:
             exec: {command: [python, -m, app.probes, /tmp/review-worker.heartbeat]}
             initialDelaySeconds: 15
             periodSeconds: 10
-          volumeMounts: [{name: tls, mountPath: /run/tls, readOnly: true}]
-      volumes: [{name: tls, secret: {secretName: review-backend-tls}}]
-# Add a Thrift mTLS client sidecar in worker pods; expose only its loopback listener.
-# Run review-migrate as a separate, controlled pre-release Job with these secrets.
-# Secrets: DATABASE_URL (sslmode=verify-full), SIGNING_SECRET, KAFKA_SASL_*.
+          volumeMounts:
+            - {name: postgres-ca, mountPath: /run/postgres, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            - {name: kafka, mountPath: /run/kafka, readOnly: true}
+      volumes:
+        - name: postgres-ca
+          secret:
+            secretName: ${POSTGRES_CLIENT_SECRET}
+            defaultMode: 0440
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: tmp
+          emptyDir: {sizeLimit: 16Mi}
+        # Consumer identity: Read+Describe on the topics and Read on the platform's consumer group.
+        - name: kafka
+          secret: {secretName: ${KAFKA_CONSUMER_SECRET}, defaultMode: 0440}
+---
+# The platform namespace denies all ingress. Admit the API port from pods in this namespace and
+# from the platform's validation namespace. kubectl port-forward does not pass through this policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: review-api-ingress
+  namespace: ${APP_NAMESPACE}
+  labels: {app.kubernetes.io/part-of: review-backend}
+spec:
+  podSelector: {matchLabels: {app: review-api}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ${VALIDATION_NAMESPACE}}}
+      ports: [{port: 8080, protocol: TCP}]
+---
+# Worker -> inference-service Thrift. inference-service/deploy/inference.yaml admits app: review-worker.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: review-worker-inference
+  namespace: ${APP_NAMESPACE}
+  labels: {app.kubernetes.io/part-of: review-backend}
+spec:
+  podSelector: {matchLabels: {app: review-worker}}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ${INFERENCE_NAMESPACE}}}
+          podSelector: {matchLabels: {app: inference-service}}
+      ports: [{port: ${INFERENCE_PORT}, protocol: TCP}]
