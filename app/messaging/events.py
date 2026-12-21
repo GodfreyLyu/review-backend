@@ -1,3 +1,5 @@
+# Purpose: Parse review.jobs.v1 envelopes and validate versions, UUIDs, attempts, fields and keys.
+# Notes: Exclude source and results; return safe reason codes for quarantine before acknowledgment.
 """Backend-owned reference-only review.jobs.v1 wire contract."""
 
 import json
@@ -24,6 +26,9 @@ class ReviewJob:
     execution_version: str = EXECUTION_VERSION
 
 
+# Purpose: Validate and decode a reference-only task envelope or raise a safe poison-message reason.
+# References: app/worker/main.py:Worker._process.
+# tests/unit/test_messaging.py (envelope, key and version validation tests).
 def decode_job(payload: bytes, key: bytes | None) -> ReviewJob:
     if not isinstance(payload, bytes) or len(payload) > MAX_EVENT_BYTES:
         raise InvalidEvent("invalid_size")

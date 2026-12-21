@@ -1,3 +1,7 @@
+# Purpose: Wrap model/health handshakes and start/get/cancel calls; map remote errors to app errors.
+# Notes: Each RPC opens its own connection, and remote error text is not exposed. The application
+# layer persists request identity and reconciles uncertain execution states.
+
 """Short generic Thrift adapter. Review policy and persistence live in application."""
 
 from llm_contract.generated.ttypes import LlmError
@@ -7,6 +11,8 @@ from app.errors import AppError, InferenceUnavailable
 from app.inference.rpc.transport import Connection
 
 
+# Purpose: Map remote LlmError codes to bounded application errors without exposing remote text.
+# References: app/application/execution.py:ReviewExecutor._accept_snapshot, ReviewExecutor._drive.
 def app_error(error: LlmError) -> AppError:
     # Public HTTP errors remain application-owned. Never trust remote message text.
     if error.code == "input_limit":
@@ -31,14 +37,23 @@ def app_error(error: LlmError) -> AppError:
 
 
 class ThriftReviewClient:
+    # Purpose: Retain connection settings and initialize the cached model-info snapshot.
+    # References: app/application/execution.py:ReviewExecutor.__init__ constructs
+    # ThriftReviewClient.
     def __init__(self, settings):
         self.settings = settings
         self.info = None
 
+    # Purpose: Invoke a generated Thrift method by name inside a fresh short-lived connection.
+    # References: app/inference/rpc/client.py:ThriftReviewClient.connect, ThriftReviewClient.start,
+    # ThriftReviewClient.get, ThriftReviewClient.cancel.
     def _call(self, method, *args):
         with Connection(self.settings) as client:
             return getattr(client, method)(*args)
 
+    # Purpose: Fetch model/health metadata and verify readiness, capacity, and expected model
+    # identity.
+    # References: app/application/execution.py:ReviewExecutor._execute.
     def connect(self):
         try:
             info = self._call("getModelInfo")
@@ -60,11 +75,21 @@ class ThriftReviewClient:
         self.info = info
         return info
 
+    # Purpose: Submit a generic generation request through the startGeneration RPC.
+    # References: app/application/execution.py:ReviewExecutor._drive.
     def start(self, request):
         return self._call("startGeneration", request)
 
+    # Purpose: Read the saved generation snapshot for an exact service instance and request ID.
+    # References: app/application/execution.py:ReviewExecutor._drive dispatches dynamically via
+    # getattr
+    # when its method value is "get".
     def get(self, instance_id, request_id):
         return self._call("getGeneration", instance_id, request_id)
 
+    # Purpose: Request cancellation of the generation identified by its service instance and ID.
+    # References: app/application/execution.py:ReviewExecutor._drive dispatches dynamically via
+    # getattr
+    # when its method value is "cancel".
     def cancel(self, instance_id, request_id):
         return self._call("cancelGeneration", instance_id, request_id)

@@ -1,3 +1,5 @@
+# Purpose: Serve the published Thrift contract over TCP with controlled generation and failures.
+# Notes: Fixed responses test calls and recovery without a model; close the server after use.
 """Backend-only contract double: real framed/binary TCP, no inference implementation."""
 
 import contextlib
@@ -22,6 +24,9 @@ from thrift.transport import TSocket, TTransport
 
 
 class Handler:
+    # Purpose: Initialize request tracking, fixed model identity and controllable delay or failure
+    # flags.
+    # References: tests/functional/thrift_stub.py: running_stub constructs Handler.
     def __init__(self):
         self.instance_id = "backend-functional-instance"
         self.requests = {}
@@ -32,6 +37,9 @@ class Handler:
         self.lock = threading.Lock()
         self.revision = "sha256:" + "a" * 64
 
+    # Purpose: Return the fixed model identity and capability limits exposed by the test service.
+    # References: Published LlmService.Processor dispatch in tests/functional/thrift_stub.py:
+    # RpcConnection.handle, requested by app/inference/rpc/client.py: ThriftReviewClient.connect.
     def getModelInfo(self):
         return ModelInfo(
             self.instance_id,
@@ -41,12 +49,20 @@ class Handler:
             Limits(1, 0, 1000, 3600000, 600000, 64000, 32000, 32768),
         )
 
+    # Purpose: Return a healthy, non-draining test endpoint for worker handshakes.
+    # References: Published LlmService.Processor dispatch in tests/functional/thrift_stub.py:
+    # RpcConnection.handle, requested by app/inference/rpc/client.py: ThriftReviewClient.connect.
     def getHealth(self):
         return Health(True, False, 0, 0)
 
+    # Purpose: Build a running snapshot for a request whose simulated generation is not ready.
+    # References: tests/functional/thrift_stub.py: Handler.getGeneration.
     def _snapshot(self, request):
         return GenerationSnapshot(request.request_id, request.instance_id, GenerationState.RUNNING)
 
+    # Purpose: Record each unique generation once and return its controlled current snapshot.
+    # References: Published LlmService.Processor dispatch for app/inference/rpc/client.py:
+    # ThriftReviewClient.start; installed by tests/functional/thrift_stub.py: running_stub.
     def startGeneration(self, request):
         if request.instance_id != self.instance_id:
             raise LlmError("instance_changed", "Instance changed", True)
@@ -56,6 +72,10 @@ class Handler:
                 self.requests[request.request_id] = [request, time.monotonic() + self.delay, False]
         return self.getGeneration(request.instance_id, request.request_id)
 
+    # Purpose: Look up simulated generation state, enforcing instance identity and controlled
+    # failures.
+    # References: Thrift Processor dispatch for app/inference/rpc/client.py: ThriftReviewClient.get;
+    # also tests/functional/thrift_stub.py: Handler.startGeneration and Handler.cancelGeneration.
     def getGeneration(self, instance_id, request_id):
         if self.unreachable:
             raise LlmError("unavailable", "Controlled lookup failure", True)
@@ -87,6 +107,10 @@ class Handler:
                 expires_at_ms=int(time.time() * 1000) + 3600000,
             )
 
+    # Purpose: Record cancellation, mark a known request cancelled and return the resulting
+    # snapshot.
+    # References: Published LlmService.Processor dispatch for app/inference/rpc/client.py:
+    # ThriftReviewClient.cancel; installed by tests/functional/thrift_stub.py: running_stub.
     def cancelGeneration(self, instance_id, request_id):
         if self.unreachable:
             raise LlmError("unavailable", "Controlled cancel failure", True)
@@ -98,6 +122,10 @@ class Handler:
 
 
 class RpcConnection(socketserver.BaseRequestHandler):
+    # Purpose: Process framed binary Thrift calls on one accepted TCP connection and close
+    # transport.
+    # References: socketserver request-handler callback for tests/functional/thrift_stub.py:
+    # RpcServer, registered by running_stub.
     def handle(self):
         sock = TSocket.TSocket()
         sock.setHandle(self.request)
@@ -117,6 +145,8 @@ class RpcServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
+# Purpose: Start a loopback Thrift server and always shut it down when its context exits.
+# References: tests/functional/test_pipeline.py: stack enters this context manager.
 @contextlib.contextmanager
 def running_stub():
     handler = Handler()

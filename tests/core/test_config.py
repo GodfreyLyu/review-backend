@@ -1,9 +1,15 @@
+# Purpose: Check release identifiers, model sampling settings, output budgets and secret validation.
+# Notes: Use monkeypatch for temporary environment changes; errors must not expose signing secrets.
+# These tests do not connect to a model.
 import pytest
 from pydantic import ValidationError
 
 from app.config import Settings
 
 
+# Purpose: Check that optional release identifiers accept Git-style hex values and reject other
+# text.
+# References: pytest collection in tests/core/test_config.py.
 @pytest.mark.unit
 @pytest.mark.contract
 def test_release_sha_is_optional_but_must_be_a_git_style_hex_digest():
@@ -13,6 +19,9 @@ def test_release_sha_is_optional_but_must_be_a_git_style_hex_digest():
         Settings(**base, release_sha="not-a-release")
 
 
+# Purpose: Reject unsupported environments without including the signing secret in validation
+# errors.
+# References: pytest collection in tests/core/test_config.py.
 @pytest.mark.unit
 @pytest.mark.security
 def test_removed_cloud_environment_is_rejected_without_leaking_signing_secret():
@@ -26,6 +35,8 @@ def test_removed_cloud_environment_is_rejected_without_leaking_signing_secret():
     assert secret not in str(error.value)
 
 
+# Purpose: Verify that environment variables configure model selection and sampling temperature.
+# References: pytest collection in tests/core/test_config.py.
 @pytest.mark.unit
 @pytest.mark.contract
 def test_model_selection_and_sampling_are_configurable_from_environment(monkeypatch):
@@ -36,6 +47,8 @@ def test_model_selection_and_sampling_are_configurable_from_environment(monkeypa
     assert config.model_temperature == 0.1
 
 
+# Purpose: Reject invalid generation budgets, sampling values, RPC timeouts and model revisions.
+# References: pytest collection in tests/core/test_config.py.
 @pytest.mark.unit
 @pytest.mark.contract
 @pytest.mark.parametrize(
@@ -53,6 +66,8 @@ def test_invalid_model_configuration_is_rejected(overrides):
         Settings(signing_secret="x" * 32, **overrides)
 
 
+# Purpose: Reject output budgets that cannot allocate at least one token to each review section.
+# References: pytest collection in tests/core/test_config.py.
 @pytest.mark.unit
 @pytest.mark.parametrize("output_tokens", [1, 2])
 def test_output_budget_must_allow_all_three_sections(output_tokens):

@@ -1,3 +1,7 @@
+# Purpose: Define application errors, output validation reasons, and inference failure categories.
+# Notes: Error fields feed HTTP responses; keep source, credentials, and raw exception details out.
+# InferenceUncertain requires reconciling the original request before starting another generation.
+
 from enum import StrEnum
 
 
@@ -11,6 +15,13 @@ class ValidationReason(StrEnum):
 
 
 class AppError(Exception):
+    # Purpose: Store a safe business error code, message, HTTP status, and optional validated reason
+    # enum.
+    # References: AppError construction in app/api/auth.py and middleware.py;
+    # app/application/admission.py and execution.py; app/persistence/storage.py and users.py;
+    # app/inference/generation.py, review_output.py, and rpc/client.py;
+    # subclass constructors InferenceUnavailable.__init__ and InferenceUncertain.__init__ in this
+    # file.
     def __init__(
         self,
         code: str,
@@ -31,6 +42,10 @@ class AppError(Exception):
 class InferenceUnavailable(AppError):
     """The dependency is unavailable; callers must still reconcile any admitted request."""
 
+    # Purpose: Represent an unavailable inference dependency with a safe 503 error.
+    # References: app/inference/rpc/client.py:app_error, ThriftReviewClient.connect;
+    # app/inference/rpc/transport.py:Connection.__enter__;
+    # app/application/execution.py:ReviewExecutor._drive.
     def __init__(self):
         super().__init__(
             "inference_unavailable",
@@ -42,6 +57,8 @@ class InferenceUnavailable(AppError):
 class InferenceUncertain(AppError):
     """A remote call lost its execution state; admission must fail closed."""
 
+    # Purpose: Represent remote execution whose terminal state cannot yet be confirmed.
+    # References: app/application/execution.py:ReviewExecutor._drive.
     def __init__(self):
         super().__init__(
             "inference_stuck",

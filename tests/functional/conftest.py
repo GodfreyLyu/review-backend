@@ -1,3 +1,7 @@
+# Purpose: Set up real PostgreSQL, migrations, storage and settings for functional tests.
+# Notes: The store fixture truncates business tables; BACKEND_TEST_DATABASE_URL must name a test DB.
+# Use a dedicated database whose name contains test, run its tests serially and never use app data.
+# Tests skip when no test database URL is provided.
 """Dedicated PostgreSQL test database only; never migrate or truncate application data."""
 
 import os
@@ -9,6 +13,9 @@ from app.config import Settings
 from app.persistence.storage import Store
 
 
+# Purpose: Read the explicit test database URL and reject a database name without test before setup.
+# References: pytest fixture injection in tests/functional/conftest.py: database, store and
+# settings.
 @pytest.fixture
 def database_url():
     url = os.getenv("BACKEND_TEST_DATABASE_URL")
@@ -20,11 +27,16 @@ def database_url():
     return url
 
 
+# Purpose: Expose the validated test database URL to the real pipeline fixture.
+# References: pytest fixture injection in tests/functional/test_pipeline.py: stack.
 @pytest.fixture
 def database(database_url):
     return database_url
 
 
+# Purpose: Apply migrations, truncate test business tables and recreate the shared inference slot.
+# References: pytest fixture injection in tests/functional/test_pipeline.py: stack; also the test
+# functions in tests/functional/test_persistence.py.
 @pytest.fixture
 def store(database_url):
     result = Store(database_url)
@@ -37,6 +49,10 @@ def store(database_url):
     yield result
 
 
+# Purpose: Provide test-only application settings bound to the isolated PostgreSQL database.
+# References: pytest fixture injection in tests/functional/test_persistence.py:
+# test_api_history_auth_csrf_isolation_and_no_worker and
+# test_sessions_shared_across_api_replicas_and_logout_revokes_them.
 @pytest.fixture
 def settings(database_url):
     return Settings(

@@ -1,3 +1,6 @@
+# Purpose: Run API, relay and worker processes to test real PostgreSQL/Kafka flow and recovery.
+# Notes: Fixtures clear the test DB and create topics; the model endpoint is a TCP Thrift double.
+# Clean up resources after use; BACKEND_TEST_COMPOSE_FAILURES=1 stops and restarts local DB/Kafka.
 """Run this repository's real API/relay/worker against PostgreSQL + Kafka.
 
 Only the remote LLM implementation is substituted, via the published Thrift package.
@@ -24,6 +27,9 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = "def average(values):\n    return sum(values) / len(values)"
 
 
+# Purpose: Poll a callable until it returns a truthy result or the bounded wait expires.
+# References: tests/functional/test_pipeline.py: stack and pipeline test cases, including
+# test_real_api_outbox_kafka_worker_persistence.
 def wait_for(check, timeout=30):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -34,6 +40,8 @@ def wait_for(check, timeout=30):
     raise AssertionError("Condition did not become true before timeout")
 
 
+# Purpose: Ask the loopback socket allocator for an available port for the test API.
+# References: tests/functional/test_pipeline.py: stack.
 def free_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -41,9 +49,15 @@ def free_port():
 
 
 class Processes:
+    # Purpose: Keep child-process environment, log directory and cleanup handles for one test stack.
+    # References: tests/functional/test_pipeline.py: stack constructs Processes.
     def __init__(self, env, directory):
         self.env, self.directory, self.running = env, directory, []
 
+    # Purpose: Launch the selected repository entrypoint with isolated environment overrides and
+    # logs.
+    # References: tests/functional/test_pipeline.py: stack starts the API; pipeline test cases start
+    # relay and worker processes.
     def start(self, name, **overrides):
         log = open(self.directory / f"{name}-{uuid4().hex}.log", "wb")
         module = {"api": "app.entrypoints", "relay": "app.relay.main", "worker": "app.worker.main"}[
@@ -60,6 +74,9 @@ class Processes:
         self.running.append((process, log))
         return process
 
+    # Purpose: Terminate child processes, force-kill overdue exits and close their captured log
+    # files.
+    # References: tests/functional/test_pipeline.py: stack calls this in its finally block.
     def close(self):
         for process, _ in self.running:
             if process.poll() is None:
@@ -77,6 +94,10 @@ class Processes:
                 print(path.name, path.read_text()[-5000:])
 
 
+# Purpose: Create test Kafka topics, a TCP Thrift double, the API process and an authenticated
+# client.
+# References: pytest fixture injection in tests/functional/test_pipeline.py, including
+# test_real_api_outbox_kafka_worker_persistence; teardown removes processes and topics.
 @pytest.fixture
 def stack(database, store, tmp_path):
     brokers = os.environ.get("BACKEND_TEST_KAFKA_BOOTSTRAP_SERVERS")
@@ -122,6 +143,8 @@ def stack(database, store, tmp_path):
         processes.start("api")
         url = f"http://127.0.0.1:{port}"
 
+        # Purpose: Probe API readiness and treat temporary HTTP transport failures as not ready.
+        # References: tests/functional/test_pipeline.py: stack passes this callback to wait_for.
         def ready():
             try:
                 return httpx.get(url + "/health/ready", timeout=1).status_code == 200
@@ -149,6 +172,9 @@ def stack(database, store, tmp_path):
                 future.result(timeout=20)
 
 
+# Purpose: Submit the shared test source with a new idempotency key and return its ID and payload.
+# References: tests/functional/test_pipeline.py: test_real_api_outbox_kafka_worker_persistence and
+# the other pipeline cases.
 def submit(client):
     payload = {"source_code": SOURCE, "language": "python", "client_request_id": str(uuid4())}
     response = client.post("/api/v1/reviews", json=payload)
@@ -156,12 +182,18 @@ def submit(client):
     return response.json()["review_id"], payload
 
 
+# Purpose: Fetch review details from the HTTP API and require a successful response.
+# References: tests/functional/test_pipeline.py: completed and
+# test_worker_killed_remote_unknown_keeps_slot_and_reconciles_same_request.
 def detail(client, review_id):
     response = client.get("/api/v1/reviews/" + review_id)
     assert response.status_code == 200, response.text
     return response.json()
 
 
+# Purpose: Return a completed review, keep polling other states and fail immediately on failure.
+# References: wait_for callbacks in tests/functional/test_pipeline.py, including
+# test_real_api_outbox_kafka_worker_persistence.
 def completed(client, review_id):
     row = detail(client, review_id)
     if row["status"] == "failed":
@@ -169,6 +201,9 @@ def completed(client, review_id):
     return row if row["status"] == "completed" else None
 
 
+# Purpose: Run the real asynchronous pipeline and verify atomic admission, idempotency and saved
+# results.
+# References: pytest collection in tests/functional/test_pipeline.py.
 def test_real_api_outbox_kafka_worker_persistence(stack):
     client, store, handler, processes, topic, brokers = stack
     review_id, payload = submit(client)
@@ -197,6 +232,9 @@ def test_real_api_outbox_kafka_worker_persistence(stack):
     assert client.get("/api/v1/reviews").json()["items"][0]["review_id"] == review_id
 
 
+# Purpose: Crash after Kafka confirmation and verify duplicate publication does not repeat
+# generation.
+# References: pytest collection in tests/functional/test_pipeline.py.
 def test_relay_confirmation_crash_republishes_duplicate_without_regeneration(stack, tmp_path):
     client, store, handler, processes, topic, brokers = stack
     review_id, _ = submit(client)
@@ -218,6 +256,10 @@ def test_relay_confirmation_crash_republishes_duplicate_without_regeneration(sta
     assert messages[0]["event_id"] == messages[1]["event_id"]
 
 
+# Purpose: Read whether the review outbox record has a confirmed publication timestamp.
+# References: tests/functional/test_pipeline.py:
+# test_relay_confirmation_crash_republishes_duplicate_without_regeneration and
+# test_real_kafka_and_postgres_temporary_outages_recover.
 def sent(store, review_id):
     with store.connection() as db:
         return (
@@ -228,6 +270,10 @@ def sent(store, review_id):
         )
 
 
+# Purpose: Read a bounded number of JSON events from a topic using a fresh inspection consumer.
+# References: tests/functional/test_pipeline.py:
+# test_relay_confirmation_crash_republishes_duplicate_without_regeneration and
+# test_poison_message_is_durably_quarantined_and_dlq_published.
 def read_topic(brokers, topic, count):
     consumer = Consumer(
         {
@@ -250,6 +296,9 @@ def read_topic(brokers, topic, count):
     return messages
 
 
+# Purpose: Crash after result persistence and verify offset replay commits without repeating
+# generation.
+# References: pytest collection in tests/functional/test_pipeline.py.
 def test_worker_result_crash_before_commit_replays_without_regeneration(stack, tmp_path):
     client, store, handler, processes, topic, brokers = stack
     review_id, _ = submit(client)
@@ -262,6 +311,10 @@ def test_worker_result_crash_before_commit_replays_without_regeneration(stack, t
     worker.wait(timeout=3)
     processes.start("worker")
 
+    # Purpose: Check whether the restarted consumer group has committed progress on either
+    # partition.
+    # References: wait_for callback in tests/functional/test_pipeline.py:
+    # test_worker_result_crash_before_commit_replays_without_regeneration.
     def committed():
         consumer = Consumer(
             {
@@ -284,6 +337,9 @@ def test_worker_result_crash_before_commit_replays_without_regeneration(stack, t
     assert len(handler.starts) == 3
 
 
+# Purpose: Recover a killed worker by reconciling its saved remote request instead of starting it
+# again.
+# References: pytest collection in tests/functional/test_pipeline.py.
 def test_worker_killed_remote_unknown_keeps_slot_and_reconciles_same_request(stack):
     client, store, handler, processes, topic, brokers = stack
     handler.delay = 20
@@ -314,6 +370,9 @@ def test_worker_killed_remote_unknown_keeps_slot_and_reconciles_same_request(sta
     assert len([r for r in handler.starts if r.request_id == original]) == 1
 
 
+# Purpose: Trigger a real Kafka group rebalance and verify cancellation or recovery of the original
+# RPC.
+# References: pytest collection in tests/functional/test_pipeline.py.
 def test_real_group_rebalance_cancels_or_recovers_original_request(stack):
     client, store, handler, processes, topic, brokers = stack
     handler.delay = 20
@@ -334,6 +393,8 @@ def test_real_group_rebalance_cancels_or_recovers_original_request(stack):
     assert handler.cancels[0] == (handler.instance_id, original)
 
 
+# Purpose: Verify graceful shutdown cancels the original RPC and leaves a durable retry for restart.
+# References: pytest collection in tests/functional/test_pipeline.py.
 def test_graceful_shutdown_reconciles_remote_before_exit(stack):
     client, store, handler, processes, topic, brokers = stack
     handler.delay = 20
@@ -353,6 +414,9 @@ def test_graceful_shutdown_reconciles_remote_before_exit(stack):
     assert len([r for r in handler.starts if r.request_id == original]) == 1
 
 
+# Purpose: Ensure another user queued task cannot prevent recovery of the task holding the shared
+# slot.
+# References: pytest collection in tests/functional/test_pipeline.py.
 def test_queued_other_user_cannot_block_uncertain_slot_recovery(stack):
     client, store, handler, processes, topic, brokers = stack
     handler.delay = 20
@@ -388,6 +452,8 @@ def test_queued_other_user_cannot_block_uncertain_slot_recovery(stack):
     assert len([request for request in handler.starts if request.request_id == original]) == 1
 
 
+# Purpose: Quarantine malformed or invalid deliveries and publish DLQ metadata without raw payloads.
+# References: pytest collection in tests/functional/test_pipeline.py.
 def test_poison_message_is_durably_quarantined_and_dlq_published(stack):
     from confluent_kafka import Producer
 
@@ -410,6 +476,9 @@ def test_poison_message_is_durably_quarantined_and_dlq_published(stack):
     processes.start("relay")
     processes.start("worker")
 
+    # Purpose: Check that all three injected poison deliveries have durable quarantine records.
+    # References: wait_for callback in tests/functional/test_pipeline.py:
+    # test_poison_message_is_durably_quarantined_and_dlq_published.
     def quarantined():
         with store.connection() as db:
             return db.execute("SELECT count(*) AS n FROM kafka_dlq").fetchone()["n"] == 3
@@ -423,6 +492,9 @@ def test_poison_message_is_durably_quarantined_and_dlq_published(stack):
     assert len(handler.starts) == 3
 
 
+# Purpose: Stop and restart isolated Compose services to verify recovery without duplicate model
+# starts.
+# References: pytest collection in tests/functional/test_pipeline.py.
 def test_real_kafka_and_postgres_temporary_outages_recover(stack):
     if os.environ.get("BACKEND_TEST_COMPOSE_FAILURES") != "1":
         pytest.skip("Set BACKEND_TEST_COMPOSE_FAILURES=1 for isolated Compose stop/start faults")

@@ -1,3 +1,5 @@
+# Purpose: Check source validation, atomic admission delegation and database-only API readiness.
+# Notes: Mock storage cannot prove real transaction concurrency; these tests do not run inference.
 """Pure admission policy and API readiness boundaries."""
 
 from unittest.mock import Mock
@@ -12,6 +14,8 @@ from app.health import check_readiness
 pytestmark = pytest.mark.unit
 
 
+# Purpose: Reject blank or oversized source submissions with their expected application error codes.
+# References: pytest collection in tests/unit/test_admission.py.
 @pytest.mark.parametrize(
     "source,limit,code", [("  ", 100, "empty_input"), ("abcd", 3, "input_too_large")]
 )
@@ -21,6 +25,9 @@ def test_source_policy(source, limit, code):
     assert error.value.code == code
 
 
+# Purpose: Delegate admission limits and idempotency to storage without creating an inference
+# dependency.
+# References: pytest collection in tests/unit/test_admission.py.
 def test_admission_delegates_atomic_idempotence_and_limits_without_inference():
     store = Mock()
     row = {"review_id": "saved", "status": "queued"}
@@ -42,6 +49,9 @@ def test_admission_delegates_atomic_idempotence_and_limits_without_inference():
     )
 
 
+# Purpose: Make API readiness depend on storage and keep database exception details out of the
+# response.
+# References: pytest collection in tests/unit/test_admission.py.
 def test_readiness_depends_on_database_only():
     store = Mock()
     assert check_readiness(store).status == "ready"

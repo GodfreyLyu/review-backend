@@ -1,3 +1,7 @@
+# Purpose: Load process settings from the environment and .env, validating limits and security.
+# Notes: SIGNING_SECRET is required; production requires secure cookies and encrypted Kafka.
+# QUEUE_CAPACITY counts queued/running reviews; retries and uncertain recovery have separate caps.
+
 """Process configuration. Secrets and submitted content are never formatted in errors."""
 
 from typing import Literal
@@ -47,6 +51,11 @@ class Settings(InferenceSettings):
     relay_lease_seconds: float = Field(default=30, ge=1, le=600)
     relay_batch_size: int = Field(default=10, ge=1, le=100)
 
+    # Purpose: Reject invalid secrets, origins, database URLs, retry bounds, and insecure production
+    # settings.
+    # References: Pydantic model_validator when Settings is constructed by app/main.py:create_app
+    # and process CLIs;
+    # validation coverage in tests/core/test_config.py and tests/functional/conftest.py.
     @model_validator(mode="after")
     def secure_configuration(self):
         if len(self.signing_secret.get_secret_value()) < 32:

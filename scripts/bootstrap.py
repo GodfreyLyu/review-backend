@@ -1,3 +1,7 @@
+# Purpose: Create a Python 3.12 venv and install locked dependencies, contract wheel, and app.
+# Notes: Requires uv and private artifact access; --dev adds tools and --ssh-key uses a deploy key.
+# Install the published contract wheel without a sibling service checkout or editable source.
+
 """Create this project's venv and install locked dependencies + verified release wheel."""
 
 import argparse
@@ -7,6 +11,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+# Purpose: Parse setup options and install locked dependencies, the verified contract, and backend.
+# References: scripts/bootstrap.py:<module> calls main under its __main__ guard; CLI invocation in
+# .github/workflows/ci.yml:jobs.backend (dependency installation step); README.md:Install and
+# configure documents manual invocation.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dev", action="store_true")

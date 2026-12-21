@@ -1,3 +1,5 @@
+# Purpose: Validate source input, submit review tasks and record submission metrics.
+# Notes: Store atomically handles idempotency, capacity, user limits, quotas and outbox writes.
 """Review admission orchestration; the store owns one atomic admission transaction."""
 
 from typing import Protocol
@@ -8,11 +10,17 @@ from app.errors import AppError
 
 
 class AdmissionStore(Protocol):
+    # Purpose: Declare the atomic admission operation required by ReviewService.
+    # References: Protocol consumed by app/application/admission.py:ReviewService.submit.
+    # Implemented by app/persistence/storage.py:Store.create_review.
     def create_review(
         self, user_id: str, request_id: str, language: str, source: str, capacity: int, **policy
     ) -> CreateReviewResult: ...
 
 
+# Purpose: Reject blank source and source exceeding the configured character limit.
+# References: app/application/admission.py:ReviewService.submit.
+# tests/unit/test_admission.py (direct validation tests).
 def validate_source(source: str, max_chars: int) -> None:
     if not source.strip():
         raise AppError("empty_input", "Enter source code before running a review.", 422)
@@ -21,6 +29,9 @@ def validate_source(source: str, max_chars: int) -> None:
 
 
 class ReviewService:
+    # Purpose: Bind admission storage, limits, deadline policy and optional metrics.
+    # References: Constructed by app/main.py:create_app.
+    # tests/unit/test_admission.py (service construction).
     def __init__(
         self,
         store: AdmissionStore,
@@ -40,6 +51,10 @@ class ReviewService:
         self.submission_limit = submission_limit
         self.metrics = metrics
 
+    # Purpose: Validate input, delegate atomic admission and record accepted or rejected
+    # submissions.
+    # References: app/api/routes/reviews.py:submit.
+    # tests/unit/test_admission.py (direct submission tests).
     def submit(
         self,
         user_id: str,

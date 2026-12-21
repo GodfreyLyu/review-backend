@@ -1,3 +1,5 @@
+# Purpose: Test PostgreSQL admission, outbox idempotency, fencing, recovery, deadlines and sessions.
+# Notes: Fixtures truncate a test DB; never share it across parallel runs. No Kafka or model.
 """Real PostgreSQL admission, lease fencing and transaction recovery checks."""
 
 import time
@@ -15,10 +17,16 @@ from tests.support import register
 pytestmark = pytest.mark.functional
 
 
+# Purpose: Insert a minimal test user and return its generated business identifier.
+# References: tests/functional/test_persistence.py: admit and
+# test_concurrent_replicas_cannot_exceed_capacity_or_per_user_active.
 def user(store, name=None):
     return PostgresUsers(store).create(name or str(uuid4()), "not-a-login-hash")["user_id"]
 
 
+# Purpose: Create a queued review with test defaults and optional admission-policy overrides.
+# References: tests/functional/test_persistence.py: test_retry_is_persisted_delayed_and_bounded and
+# other persistence cases requiring a review.
 def admit(store, owner=None, key=None, **kwargs):
     return store.create_review(
         owner or user(store),
@@ -30,9 +38,15 @@ def admit(store, owner=None, key=None, **kwargs):
     )
 
 
+# Purpose: Use concurrent database connections to enforce global capacity and per-user active
+# limits.
+# References: pytest collection in tests/functional/test_persistence.py.
 def test_concurrent_replicas_cannot_exceed_capacity_or_per_user_active(store):
     users = [user(store) for _ in range(12)]
 
+    # Purpose: Attempt admission for one user and report whether it fit the shared global capacity.
+    # References: ThreadPoolExecutor.map in tests/functional/test_persistence.py:
+    # test_concurrent_replicas_cannot_exceed_capacity_or_per_user_active.
     def submit(owner):
         try:
             return admit(store, owner, capacity=3).created
@@ -47,6 +61,9 @@ def test_concurrent_replicas_cannot_exceed_capacity_or_per_user_active(store):
         db.execute("UPDATE reviews SET status='failed'")
     owner = user(store)
 
+    # Purpose: Attempt concurrent submissions for one owner and expect only one active review.
+    # References: ThreadPoolExecutor.map in tests/functional/test_persistence.py:
+    # test_concurrent_replicas_cannot_exceed_capacity_or_per_user_active.
     def same_user(_):
         try:
             return admit(store, owner).created
@@ -58,6 +75,9 @@ def test_concurrent_replicas_cannot_exceed_capacity_or_per_user_active(store):
         assert sum(pool.map(same_user, range(8))) == 1
 
 
+# Purpose: Verify idempotent admission before quota checks and ensure only one outbox event is
+# stored.
+# References: pytest collection in tests/functional/test_persistence.py.
 def test_idempotence_precedes_capacity_quota_and_writes_one_outbox(store):
     owner, key = user(store), str(uuid4())
     first = admit(store, owner, key, capacity=1, submission_limit=1)
@@ -74,6 +94,8 @@ def test_idempotence_precedes_capacity_quota_and_writes_one_outbox(store):
         assert "source_code" not in event and "review_result" not in event
 
 
+# Purpose: Recover an expired outbox claim while preventing its former owner from marking it sent.
+# References: pytest collection in tests/functional/test_persistence.py.
 def test_outbox_claim_expiry_recovers_publish_before_mark_crash(store):
     admit(store)
     first = store.claim_outbox("relay-a", 10)
@@ -88,6 +110,9 @@ def test_outbox_claim_expiry_recovers_publish_before_mark_crash(store):
     assert not store.claim_outbox("relay-c", 10)
 
 
+# Purpose: Reject stale execution writes and retain the slot while a saved remote request is
+# uncertain.
+# References: pytest collection in tests/functional/test_persistence.py.
 def test_expired_lease_fences_late_result_and_keeps_uncertain_slot(store):
     initial = admit(store)
     review_id = initial.review["review_id"]
@@ -115,6 +140,8 @@ def test_expired_lease_fences_late_result_and_keeps_uncertain_slot(store):
         )
 
 
+# Purpose: Verify durable retry scheduling, attempt limits and DLQ emission after retry exhaustion.
+# References: pytest collection in tests/functional/test_persistence.py.
 def test_retry_is_persisted_delayed_and_bounded(store):
     initial = admit(store)
     review_id = initial.review["review_id"]
@@ -136,6 +163,9 @@ def test_retry_is_persisted_delayed_and_bounded(store):
         assert db.execute("SELECT 1 FROM outbox WHERE topic='review.jobs.dlq.v1'").fetchone()
 
 
+# Purpose: Exercise authenticated admission and history with CSRF and user isolation, without a
+# worker.
+# References: pytest collection in tests/functional/test_persistence.py.
 def test_api_history_auth_csrf_isolation_and_no_worker(settings, store):
     app = create_app(settings, store=store)
     assert not hasattr(app.state, "coordinator") and not hasattr(app.state, "review_client")
@@ -161,6 +191,8 @@ def test_api_history_auth_csrf_isolation_and_no_worker(settings, store):
         assert client.get("/api/v1/reviews").json()["items"] == []
 
 
+# Purpose: Expire an overdue queued task without claiming a slot or starting model execution.
+# References: pytest collection in tests/functional/test_persistence.py.
 def test_queued_deadline_expires_without_model_execution(store):
     first = admit(store, deadline_seconds=0.01)
     time.sleep(0.02)
@@ -172,6 +204,8 @@ def test_queued_deadline_expires_without_model_execution(store):
         assert row["status"] == "failed" and row["error_code"] == "task_expired"
 
 
+# Purpose: Delay a task blocked by the shared slot so its offset cannot block another task recovery.
+# References: pytest collection in tests/functional/test_persistence.py.
 def test_slot_contention_handoff_allows_recovery_event_polling(store):
     a = admit(store).review["review_id"]
     running = store.claim_review(a, "a", 10, 1)
@@ -192,6 +226,9 @@ def test_slot_contention_handoff_allows_recovery_event_polling(store):
         assert event["available_at"] > time.time()
 
 
+# Purpose: Keep identity and slot after recovery exhaustion, then resume the same request on
+# operator retry.
+# References: pytest collection in tests/functional/test_persistence.py.
 def test_recovery_exhaustion_is_blocked_retains_slot_and_operator_reconciles(store):
     review_id = admit(store).review["review_id"]
     job = store.claim_review(review_id, "one", 10, 1)
@@ -214,6 +251,8 @@ def test_recovery_exhaustion_is_blocked_retains_slot_and_operator_reconciles(sto
     assert recovered["rpc_request_id"] == "request" and recovered["attempt"] == 1
 
 
+# Purpose: Preserve the original execution start and deadline when a lost lease is recovered.
+# References: pytest collection in tests/functional/test_persistence.py.
 def test_whole_review_execution_deadline_survives_lease_recovery(store):
     review_id = admit(store).review["review_id"]
     first = store.claim_review(review_id, "first", 0.01, 1, execution_timeout=11)
@@ -225,6 +264,9 @@ def test_whole_review_execution_deadline_survives_lease_recovery(store):
     assert second["execution_deadline_at"] == first["execution_deadline_at"]
 
 
+# Purpose: Verify shared sessions, hashed credentials, logout revocation and renewed CSRF
+# protection.
+# References: pytest collection in tests/functional/test_persistence.py.
 def test_sessions_shared_across_api_replicas_and_logout_revokes_them(settings, store):
     first = TestClient(create_app(settings, store=store))
     second = TestClient(create_app(settings, store=store))
@@ -252,6 +294,8 @@ def test_sessions_shared_across_api_replicas_and_logout_revokes_them(settings, s
         assert first.post("/api/v1/reviews", json={"source_code": "x=1"}).status_code == 403
 
 
+# Purpose: Enforce one persisted rate quota across separate Store connections.
+# References: pytest collection in tests/functional/test_persistence.py.
 def test_rate_quota_is_shared_by_database_connections(store):
     from app.persistence.storage import Store
 
@@ -262,6 +306,8 @@ def test_rate_quota_is_shared_by_database_connections(store):
     assert error.value.code == "rate_limited"
 
 
+# Purpose: Bound lease-expiry recovery even when a worker crashes before scheduling its own handoff.
+# References: pytest collection in tests/functional/test_persistence.py.
 def test_repeated_crash_recovery_is_bounded_even_before_worker_can_defer(store):
     review_id = admit(store).review["review_id"]
     job = store.claim_review(review_id, "crashed", 10, 1)
@@ -280,6 +326,8 @@ def test_repeated_crash_recovery_is_bounded_even_before_worker_can_defer(store):
         assert row["rpc_request_id"] == "request"
 
 
+# Purpose: Reject unknown reviews and future attempts without changing a legitimate task schedule.
+# References: pytest collection in tests/functional/test_persistence.py.
 def test_future_attempt_and_missing_review_are_invalid_deliveries(store):
     review_id = admit(store).review["review_id"]
     assert store.claim_review(review_id, "future", 10, 999) is None

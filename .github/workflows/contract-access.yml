@@ -1,3 +1,6 @@
+# Purpose: Verify private contract retrieval, SHA256 checks, wheel installation, and client imports.
+# Notes: Uses a temporary read-only CONTRACTS_DEPLOY_KEY and never checks out inference-service source.
+
 name: Private contract access
 on:
   workflow_dispatch:

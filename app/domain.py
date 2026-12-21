@@ -1,3 +1,7 @@
+# Purpose: Define internal user, session, review, history, and admission result records.
+# Notes: TypedDict provides type hints, not runtime validation; api/schemas.py controls HTTP fields.
+# Only newly admitted reviews carry the queue_depth measured in their admission transaction.
+
 """Internal records keep their native dictionaries; HTTP schemas live separately."""
 
 from dataclasses import dataclass

@@ -1,3 +1,6 @@
+# Purpose: Declare package metadata, Python/runtime dependencies, CLI entrypoints, resources, and lint.
+# Notes: Pin the published contract; include migrations and message schemas in wheels; install via locks.
+
 [build-system]
 requires = ["setuptools>=75"]
 build-backend = "setuptools.build_meta"

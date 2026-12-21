@@ -1,3 +1,7 @@
+# Purpose: Define Summary, Findings, and Suggestions objectives and build messages with fixed roles.
+# Notes: Source is embedded as untrusted data. Prompt instructions do not replace output validation;
+# this module does not run or compile submitted code.
+
 """Fixed review sections and untrusted-source prompt construction."""
 
 SYSTEM_PROMPT = (
@@ -28,6 +32,8 @@ SECTION_SPECS = (
 SECTION_TITLES = {key: title for key, title, _ in SECTION_SPECS}
 
 
+# Purpose: Build one section request with its objective, language hint, and untrusted source.
+# References: app/inference/prompts.py:build_prompt_messages.
 def build_section_request(source: str, language: str, section: str) -> str:
     title = SECTION_TITLES[section]
     objective = next(spec[2] for spec in SECTION_SPECS if spec[0] == section)
@@ -45,6 +51,11 @@ def build_section_request(source: str, language: str, section: str) -> str:
     )
 
 
+# Purpose: Return the fixed system/user message pair for one review section.
+# References: app/application/execution.py:ReviewExecutor._execute.
+# tests/inference/test_review_policy.py:
+# test_prompt_uses_fixed_system_and_user_messages;
+# test_prompt_source_cannot_create_roles_or_messages.
 def build_prompt_messages(source: str, language: str, section: str) -> list[dict[str, str]]:
     """Build the fixed system/user layout without accepting user-selected roles."""
 

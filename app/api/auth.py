@@ -1,3 +1,7 @@
+# Purpose: Handle Argon2id passwords, signed cookies, stored sessions, and Origin/CSRF checks.
+# Notes: Valid signatures still require an active session/account; mutations need Origin and CSRF.
+# Store token hashes in the database; authentication failures must not reveal account existence.
+
 import hashlib
 import hmac
 import secrets
@@ -17,21 +21,30 @@ PASSWORDS = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1, type=T
 DUMMY_HASH = PASSWORDS.hash(secrets.token_urlsafe(32))
 
 
+# Purpose: Reject mutation origins that differ from the configured browser origin.
+# References: app/api/auth.py:require_session; app/api/routes/auth.py:register, login.
 def check_origin(request: Request) -> None:
     if request.headers.get("origin") != request.app.state.settings.allowed_origin:
         raise AppError("csrf_rejected", "The request origin is not allowed.", 403)
 
 
+# Purpose: Select the secure __Host-prefixed session cookie name or its local equivalent.
+# References: app/api/auth.py:require_session, new_session; app/api/routes/auth.py:logout.
 def cookie_name(settings: Settings) -> str:
     return "__Host-review_session" if settings.cookie_secure else "review_session"
 
 
+# Purpose: Compute the HMAC-SHA256 signature for a session token using the configured secret.
+# References: app/api/auth.py:require_session, new_session.
 def signature(value: str, settings: Settings) -> str:
     return hmac.new(
         settings.signing_secret.get_secret_value().encode(), value.encode(), hashlib.sha256
     ).hexdigest()
 
 
+# Purpose: Verify the signed cookie, stored session, active account, and mutation CSRF checks.
+# References: FastAPI Depends via Session in app/api/auth.py; injected into app/api/routes/auth.py
+# and reviews.py.
 def require_session(request: Request) -> SessionRecord:
     settings = request.app.state.settings
     token = request.cookies.get(cookie_name(settings), "")
@@ -54,6 +67,9 @@ def require_session(request: Request) -> SessionRecord:
     return session
 
 
+# Purpose: Rotate any previous session, persist a new token hash, set its cookie, and return
+# metadata.
+# References: app/api/routes/auth.py:register, login.
 def new_session(request: Request, response: Response, user: UserRecord) -> SessionResponse:
     settings = request.app.state.settings
     raw, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
@@ -80,6 +96,9 @@ def new_session(request: Request, response: Response, user: UserRecord) -> Sessi
     )
 
 
+# Purpose: Verify an Argon2id password with a dummy hash for absent users and reject invalid
+# accounts.
+# References: app/api/routes/auth.py:login.
 def verify_password(user: UserRecord | None, password: str) -> UserRecord:
     try:
         valid = PASSWORDS.verify(user["password_hash"] if user else DUMMY_HASH, password)

@@ -1,3 +1,7 @@
+# Purpose: Assemble the FastAPI app with storage, accounts, limits, metrics, services, and routes.
+# Notes: Migrations, the relay, and the worker run separately from this HTTP application.
+# Dependencies belong to each app.state instance and can be replaced with test doubles.
+
 """HTTP-only composition. API startup never starts inference or a worker."""
 
 from fastapi import FastAPI
@@ -13,6 +17,9 @@ from app.persistence.storage import DatabaseRateLimiter, Store
 from app.persistence.users import PostgresUsers, UserStore
 
 
+# Purpose: Construct an independent HTTP application with injectable storage and user adapters.
+# References: app/entrypoints.py:api via Uvicorn factory string app.main:create_app;
+# tests/functional/test_persistence.py:API authentication, history, and session tests.
 def create_app(
     settings: Settings | None = None, *, store: Store | None = None, users: UserStore | None = None
 ) -> FastAPI:

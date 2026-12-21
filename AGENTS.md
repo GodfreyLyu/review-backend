@@ -1,5 +1,12 @@
 # Instructions for this project
 
+## Documentation and comments
+
+- Write repository documentation, docstrings, and source comments in English by default.
+- Add `Purpose` and `References` comments above functions and methods, before any decorators.
+  Identify references by repository-relative paths and symbols rather than line numbers.
+  Distinguish direct callers, framework callbacks, and functions without current callers.
+
 ## Commands for the user to copy
 
 - Keep each shell command on one physical line. Do not insert hard line breaks,

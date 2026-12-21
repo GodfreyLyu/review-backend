@@ -1,3 +1,7 @@
+# Purpose: Configure structured JSON logging for requests, execution statistics, and diagnostics.
+# Notes: Allowlists restrict fields and codes; callers must still keep allowed values safe.
+# Never log source, model output, passwords, tokens, or exceptions containing connection details.
+
 """Structured application logs with explicit privacy allowlists."""
 
 import json
@@ -67,11 +71,16 @@ SAFE_ROUTES = frozenset(
 
 
 class SafeFormatter(logging.Formatter):
+    # Purpose: Configure deployment metadata included in each structured log record.
+    # References: app/logging.py:configure_logging.
     def __init__(self, *, environment="local", release_sha=None):
         super().__init__()
         self.environment = environment
         self.release_sha = release_sha
 
+    # Purpose: Serialize a log record with approved metadata, error codes, and bounded diagnostics.
+    # References: Python logging handler callback after app/logging.py:configure_logging installs
+    # this formatter.
     def format(self, record):
         payload = {
             "timestamp": datetime.now(UTC)
@@ -119,6 +128,8 @@ class SafeFormatter(logging.Formatter):
         return json.dumps(payload, separators=(",", ":"))
 
 
+# Purpose: Install the structured stream handler on the review logger without propagating records.
+# References: app/main.py:create_app.
 def configure_logging(settings):
     handler = logging.StreamHandler()
     handler.setFormatter(
