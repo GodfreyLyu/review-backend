@@ -1,3 +1,7 @@
+# Purpose: Filter startup and dependency diagnostics into bounded fields and safe error codes.
+# Notes: This filters diagnostics rather than running startup; only approved stages and values pass.
+# Never include exception text, connection URLs, user input, or model content in diagnostic logs.
+
 """Bounded startup diagnostics: never format exceptions, URLs or model/user content."""
 
 import re
@@ -16,6 +20,8 @@ STAGES = frozenset(
 )
 
 
+# Purpose: Keep only approved diagnostic stages, exception type names, and bounded numeric values.
+# References: app/logging.py:SafeFormatter.format; app/startup.py:failure_fields.
 def safe_diagnostic_fields(fields):
     result = {}
     if fields.get("stage") in STAGES:
@@ -35,6 +41,8 @@ def safe_diagnostic_fields(fields):
     return result
 
 
+# Purpose: Map an exception to safe diagnostic metadata and an approved startup error code.
+# References: No current in-repository callers.
 def failure_fields(exc):
     fields = safe_diagnostic_fields(
         {

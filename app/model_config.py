@@ -1,3 +1,7 @@
+# Purpose: Constrain model identity, total review output budgets, sampling, and execution time.
+# Notes: The three review sections share one output budget. Model loading and execution policy
+# belong to inference-service.
+
 """Application review budgets. Model execution policy belongs to inference-service."""
 
 from pydantic import BaseModel, Field

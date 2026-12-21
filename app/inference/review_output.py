@@ -1,3 +1,7 @@
+# Purpose: Normalize sections, trim unfinished tails at token limits, and check structure/relevance.
+# Notes: Identifier overlap is a relevance heuristic, not proof of correctness. Validation does not
+# call a model or log review content.
+
 """Pure review normalization and validation; no inference or logging."""
 
 import re
@@ -63,6 +67,9 @@ COMMON_IDENTIFIERS = {
 }
 
 
+# Purpose: Remove one echoed section heading and reject empty bodies or extra reserved headings.
+# References: app/application/execution.py:ReviewExecutor._accept_snapshot;
+# tests/inference/test_review_policy.py:test_section_body_normalization_is_limited.
 def normalize_section_body(section: str, result: str) -> str:
     """Remove one echoed current heading and reject reserved headings in the body."""
 
@@ -95,6 +102,14 @@ def normalize_section_body(section: str, result: str) -> str:
     return body
 
 
+# Purpose: Remove an unfinished suffix only when a section exhausted its token budget.
+# References: app/application/execution.py:ReviewExecutor._accept_snapshot.
+# tests/inference/test_review_policy.py:
+# test_non_capped_incomplete_section_is_unchanged;
+# test_capped_complete_section_and_closing_characters_are_preserved;
+# test_capped_incomplete_sentence_is_removed_after_last_complete_boundary;
+# test_capped_incomplete_markdown_list_item_is_removed_without_changing_prior_items;
+# test_capped_section_without_complete_boundary_fails_closed.
 def trim_capped_section_tail(body: str, section_limit_reached: bool) -> tuple[str, bool]:
     """Drop only an unfinished suffix from a section that exhausted its token budget."""
 
@@ -117,6 +132,11 @@ def trim_capped_section_tail(body: str, section_limit_reached: bool) -> tuple[st
     )
 
 
+# Purpose: Check required section order and bodies, plus heuristic source-identifier overlap.
+# References: app/application/execution.py:ReviewExecutor._execute.
+# tests/inference/test_review_policy.py:
+# test_review_output_validation_accepts_structured_source_specific_review;
+# test_invalid_model_response_validation_reason_is_fixed.
 def validate_review_output(result: str, source: str) -> str:
     """Reject obviously malformed or detached generations without logging their contents."""
 

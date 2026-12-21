@@ -1,3 +1,7 @@
+# Purpose: Divide the review token budget, derive stable seeds, and aggregate generation metrics.
+# Notes: Section limits sum to the total budget. Equal seeds do not guarantee identical output;
+# missing timing values do not mean that generation took no time.
+
 """Review generation policy and measurements from completed remote generations."""
 
 from __future__ import annotations
@@ -27,6 +31,8 @@ class GenerationMetrics:
     output_token_limit: int
     sections: dict[str, SectionMetrics] = field(default_factory=dict)
 
+    # Purpose: Aggregate section token counts, timings, and truncation flags into metric fields.
+    # References: No current in-repository callers.
     def fields(self) -> dict[str, object]:
         generated_tokens = sum(section.generated_tokens for section in self.sections.values())
         fields: dict[str, object] = {
@@ -51,6 +57,8 @@ class GenerationMetrics:
         return fields
 
 
+# Purpose: Raise an inference timeout when cancellation is requested or the deadline passes.
+# References: No current in-repository callers.
 def check_deadline(stop: threading.Event, deadline: float) -> None:
     if stop.is_set() or time.monotonic() >= deadline:
         raise AppError("inference_timeout", "Review timed out. Try a shorter submission.", 504)
@@ -59,6 +67,9 @@ def check_deadline(stop: threading.Event, deadline: float) -> None:
 SECTION_TOKEN_WEIGHTS = {"summary": 9, "findings": 22, "suggestions": 17}
 
 
+# Purpose: Hash model revision, language, section, and source into a stable nonnegative seed.
+# References: app/application/execution.py:ReviewExecutor._execute;
+# tests/inference/test_review_policy.py:test_generation_seed_is_stable_section_and_source_specific.
 def derive_generation_seed(model_revision: str, language: str, section: str, source: str) -> int:
     """Derive a stable nonnegative 63-bit seed without retaining source-derived data."""
 
@@ -70,6 +81,11 @@ def derive_generation_seed(model_revision: str, language: str, section: str, sou
     return int.from_bytes(digest.digest()[:8], "big") & ((1 << 63) - 1)
 
 
+# Purpose: Split the review output budget into positive section limits using fixed weights.
+# References: app/application/execution.py:ReviewExecutor._execute.
+# tests/inference/test_review_policy.py:
+# test_section_token_limits_are_positive_exhaustive_and_deterministic;
+# test_section_token_limits_reject_budget_too_small_for_three_sections.
 def allocate_section_token_limits(total_limit: int) -> dict[str, int]:
     """Split one review-wide output budget across the three fixed sections."""
 

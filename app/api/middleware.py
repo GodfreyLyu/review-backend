@@ -1,3 +1,7 @@
+# Purpose: Bound JSON bodies, assign request IDs, add response headers, and record HTTP metrics.
+# Notes: JSON bodies are limited to 128 KiB; admission checks source length separately.
+# Stop on disconnect, keep raw content out of logs, and exclude metric scrapes from HTTP metrics.
+
 """Bound HTTP bodies before parsing and keep transport errors and logs private."""
 
 import logging
@@ -15,6 +19,9 @@ ALLOWED_METHODS = BODY_METHODS | {"GET", "HEAD", "DELETE", "OPTIONS"}
 MAX_BODY_BYTES = 131072
 
 
+# Purpose: Log bounded route, status, duration, and error fields while omitting successful health
+# probes.
+# References: app/api/middleware.py:RequestGuard.__call__.safe_send.
 def log_request(scope, status, duration):
     route = getattr(scope.get("route"), "path", None)
     route = route if route in SAFE_ROUTES else None
@@ -37,6 +44,8 @@ def log_request(scope, status, duration):
     logger.info("http_request", extra=fields)
 
 
+# Purpose: Read a size-bounded JSON body, rejecting unsupported media and stopping on disconnect.
+# References: app/api/middleware.py:RequestGuard.prepare_receive.
 async def read_body(scope, receive):
     """Return bounded JSON bytes, or None when the client disconnects."""
     headers = dict(scope["headers"])
@@ -55,10 +64,16 @@ async def read_body(scope, receive):
 
 
 class RequestGuard:
+    # Purpose: Bind the downstream ASGI application and optional HTTP metrics collector.
+    # References: Starlette middleware construction after app/main.py:create_app registers
+    # RequestGuard.
     def __init__(self, app, metrics: Metrics | None = None):
         self.app = app
         self.metrics = metrics
 
+    # Purpose: Guard each HTTP exchange, wrap ASGI send/receive, and sanitize transport failures.
+    # References: ASGI middleware dispatch by FastAPI/Starlette after app/main.py:create_app
+    # registration.
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
@@ -67,6 +82,10 @@ class RequestGuard:
         started_at = monotonic()
         started = False
 
+        # Purpose: Add response headers and record request observations before forwarding ASGI
+        # messages.
+        # References: app/api/middleware.py:RequestGuard.__call__; passed to downstream apps and
+        # error responses as send.
         async def safe_send(message):
             nonlocal started
             if message["type"] == "http.response.start":
@@ -112,6 +131,9 @@ class RequestGuard:
             else:
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
 
+    # Purpose: Buffer guarded request bodies and provide a replay receiver, or preserve the original
+    # receiver.
+    # References: app/api/middleware.py:RequestGuard.__call__.
     @staticmethod
     async def prepare_receive(scope, receive):
         if scope["method"] not in BODY_METHODS:
@@ -121,6 +143,10 @@ class RequestGuard:
             return None
         consumed = False
 
+        # Purpose: Replay the buffered request body once, then delegate later receive calls to the
+        # original channel.
+        # References: Returned by app/api/middleware.py:RequestGuard.prepare_receive;
+        # used as receive by the downstream app/error response in RequestGuard.__call__.
         async def replay():
             nonlocal consumed
             if not consumed:

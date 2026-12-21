@@ -1,3 +1,7 @@
+# Purpose: Fetch the locked contract wheel from a private Release or pinned artifact commit.
+# Notes: Save to .artifacts only after SHA256 verification; SSH uses strict host verification.
+# Requires gh access or a read-only deploy key; no inference-service source is checked out or built.
+
 """Fetch an immutable published wheel; never install service source or a live branch."""
 
 import argparse
@@ -13,6 +17,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+# Purpose: Download the pinned private contract wheel, verify its SHA256, and save the artifact.
+# References: scripts/fetch_contract.py:<module> calls main under its __main__ guard;
+# scripts/bootstrap.py:main launches the CLI; .github/workflows/contract-access.yml:
+# jobs.published-wheel invokes the CLI for private artifact verification.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ssh-key", type=Path)

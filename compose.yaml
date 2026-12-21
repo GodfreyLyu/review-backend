@@ -1,3 +1,7 @@
+# Purpose: Run local PostgreSQL/Kafka and optionally the migration, API, relay, and worker app profile.
+# Notes: Single-node plaintext setup is for development; app mode needs .env and the contract artifact.
+# Volumes retain data, tests use a dedicated database, and inference must run separately.
+
 name: review-backend-dev
 services:
   postgres:

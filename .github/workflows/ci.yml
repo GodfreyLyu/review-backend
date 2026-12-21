@@ -1,3 +1,7 @@
+# Purpose: Install the published contract, run lint and test suites, and build the wheel and image.
+# Notes: Requires read-only CONTRACTS_DEPLOY_KEY; functional tests use isolated Compose and a double.
+# No real model is required; the release workflow reuses the wheel artifact and services are cleaned up.
+
 name: Independent backend checks
 on:
   push:

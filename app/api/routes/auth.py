@@ -1,3 +1,7 @@
+# Purpose: Expose registration, login, logout, and current-session routes.
+# Notes: Registration/login check Origin and shared quotas; api.auth owns session and CSRF rules.
+# Logout deletes the stored session and cookie; quotas use the peer IP, ignoring forwarded headers.
+
 """Account endpoints; session and CSRF rules live in app.api.auth."""
 
 import hashlib
@@ -20,6 +24,8 @@ from app.persistence.storage import DatabaseRateLimiter
 router = APIRouter(prefix="/api/v1/auth", responses=API_ERROR_RESPONSES)
 
 
+# Purpose: Enforce shared login quotas for the direct peer IP and hashed login identifier.
+# References: app/api/routes/auth.py:register, login.
 def auth_limit(
     request: Request, login_id: str, config: Settings, limiter: DatabaseRateLimiter
 ) -> None:
@@ -31,6 +37,11 @@ def auth_limit(
     )
 
 
+# Purpose: Create an account with a hashed password and issue its first authenticated session.
+# References: FastAPI POST /api/v1/auth/register via router registration in app/main.py:create_app;
+# HTTP callers include tests/support.py:register and tests/functional/test_persistence.py.
+# tests/functional/test_pipeline.py:stack,
+# test_queued_other_user_cannot_block_uncertain_slot_recovery also call this endpoint.
 @router.post("/register", status_code=201, response_model=SessionResponse)
 def register(
     payload: Credentials,
@@ -46,6 +57,9 @@ def register(
     return new_session(request, response, user)
 
 
+# Purpose: Validate account credentials under shared quotas and rotate the authenticated session.
+# References: FastAPI POST /api/v1/auth/login via router registration in app/main.py:create_app;
+# HTTP coverage: tests/functional/test_persistence.py.
 @router.post("/login", response_model=SessionResponse)
 def login(
     payload: Credentials,
@@ -62,6 +76,9 @@ def login(
     return new_session(request, response, user)
 
 
+# Purpose: Revoke the stored session and remove its browser cookie after session/CSRF validation.
+# References: FastAPI POST /api/v1/auth/logout via router registration in app/main.py:create_app;
+# HTTP coverage: tests/functional/test_persistence.py.
 @router.post("/logout", status_code=204)
 def logout(
     request: Request, response: Response, session: Session, config: AppSettings, store: ReviewStore
@@ -76,6 +93,9 @@ def logout(
     )
 
 
+# Purpose: Return the current login, CSRF token, session expiry, and source size limit.
+# References: FastAPI GET /api/v1/auth/me via router registration in app/main.py:create_app;
+# HTTP coverage: tests/functional/test_persistence.py.
 @router.get("/me", response_model=SessionResponse)
 def me(session: Session, config: AppSettings) -> SessionResponse:
     return SessionResponse(

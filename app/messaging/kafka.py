@@ -1,8 +1,13 @@
+# Purpose: Build Kafka producers and consumers with shared connection and security settings.
+# Notes: Producer idempotence is session-scoped; consumers disable auto commit and offset storage.
 """Kafka client construction; credentials remain configuration, never payloads."""
 
 from confluent_kafka import Consumer, Producer
 
 
+# Purpose: Build shared Kafka connection, timeout, TLS and optional SASL configuration.
+# References: app/messaging/kafka.py:producer, consumer.
+# tests/unit/test_messaging.py (SASL/TLS configuration tests).
 def kafka_config(settings):
     result = {
         "bootstrap.servers": settings.kafka_bootstrap_servers,
@@ -27,6 +32,8 @@ def kafka_config(settings):
     return result
 
 
+# Purpose: Create an idempotent producer requiring acknowledgment from all in-sync replicas.
+# References: app/relay/main.py:Relay.__init__.
 def producer(settings):
     return Producer(
         {
@@ -39,6 +46,8 @@ def producer(settings):
     )
 
 
+# Purpose: Create a review consumer with explicit offset commits and bounded fetch buffering.
+# References: app/worker/main.py:Worker.__init__.
 def consumer(settings):
     return Consumer(
         {

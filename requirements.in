@@ -1,3 +1,6 @@
+# Purpose: Declare runtime constraints used to generate requirements.lock.
+# Notes: Install from the hash lock; bootstrap fetches and verifies the private contract separately.
+
 thrift==0.25.0
 fastapi>=0.115,<1
 uvicorn>=0.35,<1

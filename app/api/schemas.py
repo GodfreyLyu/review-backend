@@ -1,3 +1,7 @@
+# Purpose: Define HTTP models for credentials, review submissions, details, history, and errors.
+# Notes: Responses exclude internal storage fields; admission also enforces source length limits.
+# client_request_id enables idempotency; execution_state and attempt expose recovery progress.
+
 """Public HTTP contracts. Internal/storage-only fields are never serialized."""
 
 import re
@@ -12,6 +16,10 @@ class Credentials(BaseModel):
     login_id: str = Field(min_length=3, max_length=100)
     password: str = Field(min_length=12, max_length=128)
 
+    # Purpose: Normalize login identifiers and reject characters or lengths outside the public
+    # contract.
+    # References: Pydantic field_validator for Credentials.login_id;
+    # Credentials is the request model for app/api/routes/auth.py:register, login.
     @field_validator("login_id", mode="before")
     @classmethod
     def normalize(cls, value):

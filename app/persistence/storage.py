@@ -1,3 +1,6 @@
+# Purpose: Persist sessions, quotas, reviews, outbox events, execution leases and recovery state.
+# Notes: Commit tasks and handoffs atomically; execution writes check leases and fencing tokens.
+# Transactions must not span RPC calls. The shared default slot stays held for uncertain execution.
 """PostgreSQL transactions for admission, durable handoff, leases and fencing.
 
 All execution mutators check both fence and an unexpired database lease. The single
@@ -25,6 +28,10 @@ ACTIVE = ("queued", "running")
 
 
 class Store:
+    # Purpose: Store the PostgreSQL connection URL and review-job and DLQ topic names.
+    # References: Constructed by app/main.py:create_app; app/recovery.py:main;
+    # app/persistence/migrate.py:main; app/relay/main.py:main; app/worker/main.py:main.
+    # tests/functional/conftest.py:store; tests/functional/test_persistence.py.
     def __init__(
         self,
         database_url: str,
@@ -36,6 +43,18 @@ class Store:
         self.topic = topic
         self.dlq_topic = dlq_topic
 
+    # Purpose: Open a short PostgreSQL transaction with bounded connection, statement and lock
+    # waits.
+    # References: app/persistence/storage.py:Store.initialize, Store.ping, Store.session_create,
+    # Store.session_get, Store.session_delete, Store.check_rate_limit, Store.create_review,
+    # Store.queue_snapshot, Store.get_review, Store.history, Store.claim_review,
+    # Store.delivery_disposition, Store.heartbeat, Store.record_rpc, Store.save_section,
+    # Store.mark_rpc_terminal, Store.finish_review, Store.defer_review, Store.recover_due,
+    # Store.retry_recovery, Store.claim_outbox, Store.mark_outbox_sent, Store.release_outbox,
+    # Store.quarantine_message.
+    # app/persistence/users.py:PostgresUsers.get, PostgresUsers.create.
+    # tests/functional/conftest.py:store; tests/functional/test_persistence.py;
+    # tests/functional/test_pipeline.py (database setup and assertions).
     @contextmanager
     def connection(self, write: bool = False) -> Iterator[psycopg.Connection]:
         # Every operation has its own short transaction; never hold DB locks over RPC/Kafka.
@@ -44,12 +63,23 @@ class Store:
             db.execute("SET LOCAL lock_timeout = '3s'")
             yield db
 
+    # Purpose: Read wall-clock epoch time from PostgreSQL for shared scheduling and lease decisions.
+    # References: app/persistence/storage.py:Store.session_create, Store.session_get,
+    # Store.check_rate_limit,
+    # Store.create_review, Store.claim_review, Store.heartbeat, Store.record_rpc,
+    # Store.save_section, Store.mark_rpc_terminal, Store.finish_review, Store.defer_review,
+    # Store.recover_due, Store.retry_recovery, Store.claim_outbox, Store.mark_outbox_sent,
+    # Store.release_outbox, Store.quarantine_message.
     @staticmethod
     def _now(db) -> float:
         return db.execute("SELECT extract(epoch FROM clock_timestamp())::float8 AS now").fetchone()[
             "now"
         ]
 
+    # Purpose: Serialize migration application and verify installed versions and original SQL
+    # checksums.
+    # References: app/persistence/migrate.py:main; tests/functional/conftest.py:store.
+    # app/persistence/storage.py:Store.migrate is an alias with no current callers.
     def initialize(self) -> None:
         """Explicit versioned, checksum-verified migration; never called by API startup."""
         with self.connection(write=True) as db:
@@ -81,6 +111,8 @@ class Store:
 
     migrate = initialize
 
+    # Purpose: Check installed migration versions and verify that the review table can be queried.
+    # References: app/health.py:check_readiness; app/persistence/users.py:PostgresUsers.ping.
     def ping(self) -> None:
         with self.connection() as db:
             versions = [
@@ -95,10 +127,15 @@ class Store:
                 raise RuntimeError("Database migrations are required.")
             db.execute("SELECT 1 FROM reviews LIMIT 1")
 
+    # Purpose: Hash a signed session token before database lookup or persistence.
+    # References: app/persistence/storage.py:Store.session_create, Store.session_get,
+    # Store.session_delete.
     @staticmethod
     def digest(token: str) -> str:
         return hashlib.sha256(token.encode()).hexdigest()
 
+    # Purpose: Remove expired sessions and persist a new session using only its token hash.
+    # References: app/api/auth.py:new_session.
     def session_create(self, token: str, user: dict, csrf_token: str, expires_at: float) -> None:
         with self.connection(write=True) as db:
             db.execute("DELETE FROM sessions WHERE expires_at <= %s", (self._now(db),))
@@ -107,6 +144,8 @@ class Store:
                 (self.digest(token), user["user_id"], user["login_id"], csrf_token, expires_at),
             )
 
+    # Purpose: Find an unexpired session by its hashed token.
+    # References: app/api/auth.py:require_session.
     def session_get(self, token: str) -> dict | None:
         with self.connection() as db:
             return db.execute(
@@ -114,10 +153,14 @@ class Store:
                 (self.digest(token), self._now(db)),
             ).fetchone()
 
+    # Purpose: Revoke a session by deleting the row matching its token hash.
+    # References: app/api/auth.py:new_session; app/api/routes/auth.py:logout.
     def session_delete(self, token: str) -> None:
         with self.connection(write=True) as db:
             db.execute("DELETE FROM sessions WHERE token_hash=%s", (self.digest(token),))
 
+    # Purpose: Atomically consume a shared fixed-window quota and prune older counter buckets.
+    # References: app/persistence/storage.py:Store.check_rate_limit, Store.create_review.
     @staticmethod
     def _rate_limit(db, scope: str, limit: int, now: float, window: float = 60) -> None:
         bucket = int(now // window)
@@ -132,10 +175,17 @@ class Store:
         # Bounded retention; quotas are shared by all API processes.
         db.execute("DELETE FROM rate_limits WHERE bucket < %s", (bucket - 2,))
 
+    # Purpose: Consume a rate-limit bucket within a dedicated database transaction.
+    # References: app/persistence/storage.py:DatabaseRateLimiter.check.
+    # tests/functional/test_persistence.py (shared-quota tests).
     def check_rate_limit(self, key: str, limit: int, window: float = 60) -> None:
         with self.connection(write=True) as db:
             self._rate_limit(db, key, limit, self._now(db), window)
 
+    # Purpose: Persist a reference-only job event and update its review redispatch timestamp.
+    # References: app/persistence/storage.py:Store.create_review, Store.claim_review,
+    # Store.defer_review,
+    # Store.recover_due, Store.retry_recovery.
     def _enqueue(
         self,
         db,
@@ -173,6 +223,10 @@ class Store:
         )
         return event_id
 
+    # Purpose: Atomically replay an idempotent request or admit a bounded task with its initial
+    # outbox event.
+    # References: app/application/admission.py:ReviewService.submit via AdmissionStore protocol.
+    # tests/functional/test_persistence.py (admission and idempotency tests).
     def create_review(
         self,
         user_id: str,
@@ -237,9 +291,14 @@ class Store:
             self._enqueue(db, row, now, 1, "submitted")
             return CreateReviewResult(review=row, created=True, queue_depth=count + 1)
 
+    # Purpose: Return the number of queued reviews from the shared queue snapshot.
+    # References: tests/functional/test_persistence.py (concurrent admission assertions).
     def queue_depth(self) -> int:
         return self.queue_snapshot()[0]
 
+    # Purpose: Return queued-review count and oldest creation time for backlog monitoring.
+    # References: app/persistence/storage.py:Store.queue_depth;
+    # app/monitoring.py:QueueCollector.collect.
     def queue_snapshot(self) -> tuple[int, float | None]:
         with self.connection() as db:
             row = db.execute(
@@ -247,6 +306,8 @@ class Store:
             ).fetchone()
             return row["n"], row["oldest"]
 
+    # Purpose: Fetch review details scoped to the requesting user or raise a not-found error.
+    # References: app/api/routes/reviews.py:detail.
     def get_review(self, user_id: str, review_id: str) -> dict:
         with self.connection() as db:
             row = db.execute(
@@ -256,6 +317,9 @@ class Store:
                 raise AppError("review_not_found", "Review not found.", 404)
             return row
 
+    # Purpose: Return a user-scoped history page using creation time and review ID as a stable
+    # cursor.
+    # References: app/api/routes/reviews.py:history.
     def history(self, user_id: str, limit: int, before: str | None = None) -> dict:
         with self.connection() as db:
             params: list[Any] = [user_id]
@@ -283,6 +347,10 @@ class Store:
                 "next_cursor": items[-1]["review_id"] if len(rows) > limit else None,
             }
 
+    # Purpose: Lock a running review only when its fence matches and its database lease is
+    # unexpired.
+    # References: app/persistence/storage.py:Store.heartbeat, Store.record_rpc, Store.save_section,
+    # Store.mark_rpc_terminal, Store.finish_review, Store.defer_review.
     @staticmethod
     def _lease(db, review_id: str, fence: int) -> dict | None:
         return db.execute(
@@ -292,6 +360,10 @@ class Store:
             (review_id, fence),
         ).fetchone()
 
+    # Purpose: Claim the shared inference slot and review lease or durably redispatch slot
+    # contention.
+    # References: app/application/execution.py:ReviewExecutor.handle.
+    # tests/functional/test_persistence.py (ownership, retry, deadline and recovery tests).
     def claim_review(
         self,
         review_id: str,
@@ -372,6 +444,9 @@ class Store:
                 ),
             ).fetchone()
 
+    # Purpose: Classify an unclaimed delivery as invalid, safely acknowledged or still pending.
+    # References: app/application/execution.py:ReviewExecutor.handle.
+    # tests/functional/test_persistence.py (retry, recovery and invalid-delivery tests).
     def delivery_disposition(self, review_id: str, expected_attempt: int) -> str:
         with self.connection() as db:
             row = db.execute("SELECT * FROM reviews WHERE review_id=%s", (review_id,)).fetchone()
@@ -399,6 +474,8 @@ class Store:
                     return "done"
             return "pending"
 
+    # Purpose: Extend an execution lease only while the current fence and lease remain valid.
+    # References: app/application/execution.py:ReviewExecutor._heartbeat.
     def heartbeat(self, review_id: str, fence: int, lease_seconds: float) -> bool:
         with self.connection(write=True) as db:
             row = self._lease(db, review_id, fence)
@@ -410,6 +487,10 @@ class Store:
             )
             return True
 
+    # Purpose: Persist exact remote request identity and model identity before sending a generation
+    # start.
+    # References: app/application/execution.py:ReviewExecutor._execute.
+    # tests/functional/test_persistence.py (durable intent and recovery tests).
     def record_rpc(
         self,
         review_id: str,
@@ -437,6 +518,9 @@ class Store:
             )
             return True
 
+    # Purpose: Save a confirmed section and clear its RPC intent under the active execution fence.
+    # References: app/application/execution.py:ReviewExecutor._accept_snapshot.
+    # tests/functional/test_persistence.py (stale-fence assertions).
     def save_section(
         self, review_id: str, fence: int, section: str, body: str, model_id: str, revision: str
     ) -> bool:
@@ -454,6 +538,8 @@ class Store:
             )
             return True
 
+    # Purpose: Clear RPC intent only for a confirmed terminal state and a valid execution lease.
+    # References: app/application/execution.py:ReviewExecutor._clear_rpc.
     def mark_rpc_terminal(self, review_id: str, fence: int, state: str) -> bool:
         if state not in ("succeeded", "failed", "cancelled"):
             raise ValueError("A confirmed terminal remote state is required.")
@@ -469,6 +555,10 @@ class Store:
             )
             return True
 
+    # Purpose: Persist final success or failure and release the slot only after RPC intent is
+    # cleared.
+    # References: app/application/execution.py:ReviewExecutor.handle, ReviewExecutor._execute.
+    # tests/functional/test_persistence.py (stale-fence assertions).
     def finish_review(
         self,
         review_id: str,
@@ -512,6 +602,10 @@ class Store:
             )
             return True
 
+    # Purpose: Persist bounded retry or recovery scheduling, retaining the slot for uncertain
+    # execution.
+    # References: app/application/execution.py:ReviewExecutor._defer.
+    # tests/functional/test_persistence.py (retry, contention and recovery-budget tests).
     def defer_review(
         self,
         review_id: str,
@@ -572,6 +666,9 @@ class Store:
             )
             return True
 
+    # Purpose: Write an execution-failure reference to the DLQ outbox without source or generated
+    # content.
+    # References: app/persistence/storage.py:Store.defer_review, Store.recover_due.
     def _emit_execution_dlq(self, db, row: dict, now: float, reason: str) -> None:
         event_id = str(uuid4())
         payload = {
@@ -591,6 +688,9 @@ class Store:
             (event_id, row["review_id"], self.dlq_topic, Jsonb(payload), now, now),
         )
 
+    # Purpose: Expire deadlines, fence abandoned leases and redispatch overdue or recoverable work.
+    # References: app/relay/main.py:Relay.pump.
+    # tests/functional/test_persistence.py (deadlines, leases and bounded recovery tests).
     def recover_due(
         self,
         max_attempts: int = 3,
@@ -650,6 +750,10 @@ class Store:
                 count += 1
         return count
 
+    # Purpose: Resume blocked reconciliation with a fresh budget while preserving the remote
+    # identity.
+    # References: app/recovery.py:main;
+    # tests/functional/test_persistence.py (operator reconciliation tests).
     def retry_recovery(self, review_id: str) -> bool:
         """Operator resumes reconciliation of the same remote identity, never a new start."""
         with self.connection(write=True) as db:
@@ -670,6 +774,9 @@ class Store:
             self._enqueue(db, row, now, row["attempt"], "operator_reconcile")
             return True
 
+    # Purpose: Lease due unsent outbox rows using row locks that skip another relay's claims.
+    # References: app/relay/main.py:Relay.pump.
+    # tests/functional/test_persistence.py (outbox lease-expiry tests).
     def claim_outbox(self, owner: str, lease_seconds: float, limit: int = 10) -> list[dict]:
         with self.connection(write=True) as db:
             now = self._now(db)
@@ -690,6 +797,9 @@ class Store:
                 row["claim_until"] = now + lease_seconds
             return rows
 
+    # Purpose: Record confirmed publication only for the unexpired claim owned by the current relay.
+    # References: app/relay/main.py:Relay.publish.
+    # tests/functional/test_persistence.py (outbox lease-expiry tests).
     def mark_outbox_sent(self, event_id: str, owner: str) -> bool:
         with self.connection(write=True) as db:
             return (
@@ -703,6 +813,8 @@ class Store:
                 is not None
             )
 
+    # Purpose: Release an owned unsent outbox claim and persist the next publication retry time.
+    # References: app/relay/main.py:Relay.pump.
     def release_outbox(self, event_id: str, owner: str, delay: float) -> bool:
         with self.connection(write=True) as db:
             return (
@@ -716,6 +828,9 @@ class Store:
                 is not None
             )
 
+    # Purpose: Deduplicate poison-message metadata and atomically enqueue a reference-only DLQ
+    # event.
+    # References: app/worker/main.py:Worker._process.
     def quarantine_message(
         self, topic: str, partition: int, offset: int, reason: str, payload: Any
     ) -> None:
@@ -751,8 +866,12 @@ class Store:
 
 
 class DatabaseRateLimiter:
+    # Purpose: Attach shared PostgreSQL storage to the authentication quota adapter.
+    # References: Constructed by app/main.py:create_app.
     def __init__(self, store: Store) -> None:
         self.store = store
 
+    # Purpose: Delegate a named quota check to the shared database transaction implementation.
+    # References: app/api/routes/auth.py:auth_limit.
     def check(self, key: str, limit: int, window: float = 60) -> None:
         self.store.check_rate_limit(key, limit, window)

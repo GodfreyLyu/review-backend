@@ -1,3 +1,7 @@
+# Purpose: Validate a backend wheel and checksum, verify exact-commit CI, and publish a Release.
+# Notes: Require a clean checkout and matching version; existing tags cannot be replaced.
+# --dry-run skips publication; if upload fails after tagging, finish that same release manually.
+
 """Publish this backend's wheel to a private, immutable GitHub Release.
 
 The contract has a separate lifecycle. This script never publishes or replaces it.
@@ -16,10 +20,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+# Purpose: Run a checked subprocess from the repository root and optionally return captured text.
+# References: scripts/publish.py:main.
 def command(*args, capture=False):
     return subprocess.run(args, cwd=ROOT, check=True, text=True, capture_output=capture).stdout
 
 
+# Purpose: Verify backend wheel identity and contents, then return its SHA256 checksum.
+# References: scripts/publish.py:main.
 def validate_wheel(path, name, version):
     if not path.is_file():
         raise ValueError("Backend wheel does not exist.")
@@ -39,6 +47,11 @@ def validate_wheel(path, name, version):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# Purpose: Validate/build a wheel and publish an immutable release after exact-commit CI checks;
+# honor dry-run mode by stopping after local validation.
+# References: scripts/publish.py:<module> calls main under its __main__ guard; CLI invocation in
+# .github/workflows/release.yml:jobs.wheel (publication step); README.md:Independent release
+# documents manual invocation.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", type=Path, help="Use an already built, validated service wheel")

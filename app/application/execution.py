@@ -1,3 +1,6 @@
+# Purpose: Generate fixed review sections through Thrift, persist progress and validate results.
+# Notes: Persist remote identity before starting; recovery only queries or cancels that request.
+# All writes require a valid lease and fence; uncertain execution retains its inference slot.
 """Durable review section orchestration, independent of HTTP and Kafka APIs."""
 
 import logging
@@ -37,11 +40,17 @@ class InvalidDelivery(ValueError):
 
 
 class ReviewExecutor:
+    # Purpose: Bind durable storage, inference settings, RPC client and worker ownership identity.
+    # References: Constructed by app/worker/main.py:Worker.__init__.
+    # tests/unit/test_durable_rpc.py (executor construction).
     def __init__(self, store, settings, rpc=None, owner=None):
         self.store, self.settings = store, settings
         self.rpc = rpc if rpc is not None else ThriftReviewClient(settings)
         self.owner = owner or str(uuid4())
 
+    # Purpose: Claim a delivery and return whether its result or recovery handoff is durable.
+    # References: app/worker/main.py:Worker._process.
+    # tests/unit/test_durable_rpc.py (direct execution and replay tests).
     def handle(self, event, stop):
         job = self.store.claim_review(
             event.review_id,
@@ -89,6 +98,9 @@ class ReviewExecutor:
             )
             return False
 
+    # Purpose: Compute capped exponential backoff and persist a retry or uncertain-execution
+    # handoff.
+    # References: app/application/execution.py:ReviewExecutor.handle.
     def _defer(self, job, code, uncertain=False):
         delay = min(
             self.settings.retry_max_seconds,
@@ -105,12 +117,17 @@ class ReviewExecutor:
             max_recovery_attempts=self.settings.max_recovery_attempts,
         )
 
+    # Purpose: Renew the current database lease or stop execution when its fence is no longer valid.
+    # References: app/application/execution.py:ReviewExecutor._execute, ReviewExecutor._drive.
     def _heartbeat(self, job):
         if not self.store.heartbeat(
             job["review_id"], job["fence"], self.settings.worker_lease_seconds
         ):
             raise LeaseLost
 
+    # Purpose: Reconcile saved RPC intent, generate missing sections and commit the validated
+    # review.
+    # References: app/application/execution.py:ReviewExecutor.handle.
     def _execute(self, job, stop):
         self._heartbeat(job)
         # Reconcile the exact persisted instance/request before handshaking a new instance.
@@ -194,11 +211,16 @@ class ReviewExecutor:
         ):
             raise LeaseLost
 
+    # Purpose: Record a confirmed terminal RPC state and clear its local persisted-identity mirror.
+    # References: app/application/execution.py:ReviewExecutor._accept_snapshot,
+    # ReviewExecutor._drive.
     def _clear_rpc(self, job, state):
         if not self.store.mark_rpc_terminal(job["review_id"], job["fence"], state):
             raise LeaseLost
         job.update(rpc_instance_id=None, rpc_request_id=None, rpc_section=None)
 
+    # Purpose: Validate terminal inference metadata and content, then persist the completed section.
+    # References: app/application/execution.py:ReviewExecutor._execute.
     def _accept_snapshot(self, job, snapshot, token_limit=None):
         if snapshot.state != State.SUCCEEDED or snapshot.result is None or snapshot.error:
             self._clear_rpc(job, "cancelled" if snapshot.state == State.CANCELLED else "failed")
@@ -252,6 +274,9 @@ class ReviewExecutor:
             rpc_section=None,
         )
 
+    # Purpose: Start once or reconcile the saved request until terminal, uncertain or lease-lost.
+    # References: app/application/execution.py:ReviewExecutor._execute.
+    # Dispatches RPC get/cancel dynamically with getattr; recovery never resends start.
     def _drive(self, job, stop, request):
         method = "start" if request is not None else "get"
         if request is not None and stop.is_set():

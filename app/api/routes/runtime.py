@@ -1,3 +1,7 @@
+# Purpose: Return deployment context, database readiness, and configured expected model identity.
+# Notes: accepting_submissions reflects database readiness, not free capacity or inference health.
+# Device and quantization are unknown; configured model fields are not a live inference observation.
+
 """API status does not establish inference health; workers reconcile it separately."""
 
 from fastapi import APIRouter, Request
@@ -8,6 +12,8 @@ from app.health import check_readiness
 router = APIRouter(prefix="/api/v1")
 
 
+# Purpose: Expose deployment context, database readiness, and configured expected model identity.
+# References: FastAPI GET /api/v1/runtime via router registration in app/main.py:create_app.
 @router.get("/runtime")
 def runtime(request: Request, settings: AppSettings, store: ReviewStore) -> dict:
     observation = check_readiness(store)

@@ -1,3 +1,5 @@
+# Purpose: Check durable acknowledgements, rebalance protection and invalid delivery quarantine.
+# Notes: Use a consumer double and completed futures; close pools and never ack failed quarantine.
 import json
 import threading
 from concurrent.futures import Future
@@ -14,24 +16,41 @@ pytestmark = pytest.mark.unit
 
 
 class Consumer:
+    # Purpose: Initialize captured offset commits and paused partitions for the consumer double.
+    # References: tests/unit/test_worker.py:
+    # test_offset_only_commits_after_durable_result_or_handoff,
+    # test_rebalance_stops_work_and_never_commits_old_assignment and
+    # test_semantically_invalid_delivery_is_quarantined_before_acknowledgement.
     def __init__(self):
         self.commits = []
         self.paused = []
 
+    # Purpose: Expose a stable dummy partition assignment for worker pause and resume operations.
+    # References: app/worker/main.py: Worker._pause and Worker._resume via the injected consumer.
     def assignment(self):
         return ["partition-0"]
 
+    # Purpose: Capture synchronous offset commit arguments and return a successful empty result.
+    # References: app/worker/main.py: Worker._finish via the injected consumer double.
     def commit(self, **kwargs):
         self.commits.append(kwargs)
         return []
 
+    # Purpose: Accept partition resume calls without needing a real Kafka broker.
+    # References: app/worker/main.py: Worker._resume via the injected consumer double.
     def resume(self, parts):
         pass
 
+    # Purpose: Capture the partition list requested for consumer pause operations.
+    # References: Consumer interface for app/worker/main.py: Worker._pause and Worker.on_assign; the
+    # current unit cases do not exercise this method directly.
     def pause(self, parts):
         self.paused = parts
 
 
+# Purpose: Install a completed execution future with controlled durability and a fixed message.
+# References: tests/unit/test_worker.py: test_offset_only_commits_after_durable_result_or_handoff
+# and test_rebalance_stops_work_and_never_commits_old_assignment.
 def active(worker, durable):
     future = Future()
     future.set_result(durable)
@@ -44,6 +63,8 @@ def active(worker, durable):
     )
 
 
+# Purpose: Commit exactly the active message synchronously only after durable processing or handoff.
+# References: pytest collection in tests/unit/test_worker.py.
 def test_offset_only_commits_after_durable_result_or_handoff():
     kafka = Consumer()
     worker = Worker(None, SimpleNamespace(retry_base_seconds=1), kafka, executor=object())
@@ -58,6 +79,8 @@ def test_offset_only_commits_after_durable_result_or_handoff():
         worker.pool.shutdown()
 
 
+# Purpose: Signal active cancellation and prevent offset commits after assignment ownership changes.
+# References: pytest collection in tests/unit/test_worker.py.
 def test_rebalance_stops_work_and_never_commits_old_assignment():
     kafka = Consumer()
     worker = Worker(None, SimpleNamespace(retry_base_seconds=1), kafka, executor=object())
@@ -73,6 +96,9 @@ def test_rebalance_stops_work_and_never_commits_old_assignment():
         worker.pool.shutdown()
 
 
+# Purpose: Persist invalid-delivery quarantine before acknowledgement and propagate storage
+# failures.
+# References: pytest collection in tests/unit/test_worker.py.
 def test_semantically_invalid_delivery_is_quarantined_before_acknowledgement():
     data = dict(
         event_id=str(uuid4()),

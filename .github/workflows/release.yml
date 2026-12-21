@@ -1,3 +1,7 @@
+# Purpose: Run full CI on manual dispatch, download its wheel, and publish a private backend Release.
+# Notes: Tags must match the package version and be new; publication requires contents:write.
+# The contract package has a separate release lifecycle.
+
 name: Release review backend
 on:
   workflow_dispatch:

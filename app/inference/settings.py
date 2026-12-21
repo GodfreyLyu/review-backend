@@ -1,3 +1,7 @@
+# Purpose: Set Thrift endpoints, RPC timeouts, recovery windows, and source limits; validate hosts.
+# Notes: Values come from .env and other settings sources. This configures connections and review
+# limits, not the model runtime or GPUs.
+
 """Backend connection settings; no native model runtime configuration."""
 
 import ipaddress
@@ -9,6 +13,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.model_config import ModelSettings
 
 
+# Purpose: Recognize approved local hostnames, Kubernetes service names, and private addresses.
+# References: app/inference/settings.py:InferenceSettings.local_thrift.
 def local_host(host: str) -> bool:
     if host in {"localhost", "review-ollama", "host.docker.internal", "host.minikube.internal"}:
         return True
@@ -34,6 +40,12 @@ class InferenceSettings(ModelSettings, BaseSettings):
     thrift_recovery_seconds: float = Field(default=20, gt=0, le=60)
     source_max_chars: int = Field(default=12000, ge=1, le=32000)
 
+    # Purpose: Reject a Thrift endpoint that does not identify a permitted local inference service.
+    # References: Pydantic invokes this inherited after-validator during Settings construction in
+    # app/main.py:create_app; app/worker/main.py:main; app/relay/main.py:main; app/recovery.py:main;
+    # app/persistence/migrate.py:main; tests/functional/conftest.py:settings.
+    # tests/core/test_config.py: test_release_sha_is_optional_but_must_be_a_git_style_hex_digest;
+    # test_model_selection_and_sampling_are_configurable_from_environment.
     @model_validator(mode="after")
     def local_thrift(self):
         if not local_host(self.thrift_host):

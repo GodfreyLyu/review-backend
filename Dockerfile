@@ -1,3 +1,7 @@
+# Purpose: Build a shared backend image with API, relay, worker, recovery, and migration entrypoints.
+# Notes: Prepare the contract wheel in .artifacts first; dependencies are hash-locked, execution non-root.
+# The default command starts only the API; databases, Kafka, and inference are external dependencies.
+
 FROM python:3.12.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
