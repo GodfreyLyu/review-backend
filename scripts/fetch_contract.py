@@ -1,5 +1,5 @@
 # Purpose: Fetch the locked contract wheel from a private Release or pinned artifact commit.
-# Notes: Save to .artifacts only after SHA256 verification; SSH uses strict host verification.
+# Notes: Save to .artifacts only after SHA256 verification; SSH checks scripts/github_known_hosts.
 # Requires gh access or a read-only deploy key; no inference-service source is checked out or built.
 
 """Fetch an immutable published wheel; never install service source or a live branch."""
@@ -11,10 +11,10 @@ import os
 import shlex
 import subprocess
 import tempfile
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+KNOWN_HOSTS = ROOT / "scripts/github_known_hosts"
 
 
 # Purpose: Download the pinned private contract wheel, verify its SHA256, and save the artifact.
@@ -31,9 +31,6 @@ def main():
     wheel = destination / lock["filename"]
     with tempfile.TemporaryDirectory(prefix="contracts-artifact-") as directory:
         if args.ssh_key:
-            meta = json.load(urllib.request.urlopen("https://api.github.com/meta", timeout=20))
-            known = Path(directory) / "known_hosts"
-            known.write_text("".join("github.com " + key + "\n" for key in meta["ssh_keys"]))
             env = dict(os.environ)
             env["GIT_SSH_COMMAND"] = shlex.join(
                 [
@@ -45,7 +42,7 @@ def main():
                     "-o",
                     "StrictHostKeyChecking=yes",
                     "-o",
-                    f"UserKnownHostsFile={known}",
+                    f"UserKnownHostsFile={KNOWN_HOSTS}",
                 ]
             )
             subprocess.run(
