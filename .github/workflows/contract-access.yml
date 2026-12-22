@@ -5,7 +5,7 @@ name: Private contract access
 on:
   workflow_dispatch:
   push:
-    paths: [contracts.lock.json, scripts/fetch_contract.py, .github/workflows/contract-access.yml]
+    paths: [contracts.lock.json, scripts/fetch_contract.py, scripts/github_known_hosts, .github/workflows/contract-access.yml]
 permissions:
   contents: read
 jobs:
